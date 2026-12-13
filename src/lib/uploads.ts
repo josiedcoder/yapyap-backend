@@ -1,0 +1,41 @@
+import { randomUUID } from "node:crypto";
+import { config } from "../config.js";
+import { headObject, presignUpload } from "../storage.js";
+import { HttpError } from "./errors.js";
+
+const MB = 1024 * 1024;
+const IMAGE: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic" };
+const VIDEO: Record<string, string> = { "video/mp4": "mp4", "video/quicktime": "mov" };
+
+export const UPLOAD_KINDS = {
+  avatar: { types: IMAGE, max: 15 * MB },
+  photo: { types: IMAGE, max: 15 * MB },
+  story: { types: { ...IMAGE, ...VIDEO }, max: 120 * MB },
+  event: { types: IMAGE, max: 15 * MB },
+  house: { types: IMAGE, max: 15 * MB },
+  chat: { types: IMAGE, max: 15 * MB },
+  live: { types: IMAGE, max: 15 * MB },
+} as const;
+export type UploadKind = keyof typeof UPLOAD_KINDS;
+
+/** A one-time link the app PUTs the file to, and the key to hand back afterwards. */
+export async function startUpload(userId: string, kind: UploadKind, contentType: string, size: number) {
+  const rule = UPLOAD_KINDS[kind];
+  const ext = (rule.types as Record<string, string>)[contentType];
+  if (!ext) throw new HttpError(400, "bad_type", "That kind of file can't be uploaded here");
+  if (size <= 0 || size > rule.max) throw new HttpError(400, "too_big", `Files can be up to ${rule.max / MB} MB`);
+  const key = `${config.S3_PREFIX}media/${kind}/${userId}/${randomUUID()}.${ext}`;
+  const url = await presignUpload(key, contentType, size, 15 * 60);
+  return { key, url, headers: { "content-type": contentType } };
+}
+
+/** Checks an upload key belongs to this person and the file arrived. Returns the key. */
+export async function claimUpload(userId: string, key: string | null | undefined, kinds: UploadKind[]) {
+  if (!key) return null;
+  const ok = kinds.some((kind) => key.startsWith(`${config.S3_PREFIX}media/${kind}/${userId}/`));
+  if (!ok) throw new HttpError(400, "bad_upload", "That upload isn't yours");
+  if (!(await headObject(key))) throw new HttpError(409, "upload_incomplete", "The file hasn't finished uploading");
+  return key;
+}
+
+export const isVideoKey = (key: string) => /\.(mp4|mov)$/i.test(key);

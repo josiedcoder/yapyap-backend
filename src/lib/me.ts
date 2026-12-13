@@ -1,0 +1,51 @@
+import { eq, sql } from "drizzle-orm";
+import { db } from "../db/client.js";
+import { follows, users } from "../db/schema.js";
+import { HttpError } from "./errors.js";
+import { followerCount, toPerson } from "./views.js";
+
+/** The signed-in person's own view: their Person plus balances and settings. */
+export async function meView(userId: string) {
+  const [row] = await db
+    .select({
+      user: users,
+      followers: followerCount,
+      following: sql<number>`(select count(*)::int from ${follows} where ${follows.followerId} = ${users.id})`,
+    })
+    .from(users)
+    .where(eq(users.id, userId));
+  if (!row) throw new HttpError(401, "unauthenticated", "Your account wasn't found. Sign in again.");
+  const u = row.user;
+  return {
+    ...toPerson(u, row.followers),
+    email: u.email,
+    bio: u.bio,
+    languages: u.languages,
+    coins: u.coins,
+    stars: u.stars,
+    coinsSpent: u.coinsSpent,
+    giftToMessage: u.giftToMessage,
+    profileDone: u.profileDone,
+    followingCount: row.following,
+    hasPassword: !!u.passwordHash,
+    joined: u.createdAt.toISOString(),
+  };
+}
+
+/** A free handle made from a name: "Nkechi Obi" → nkechi.obi, then nkechi.obi2… */
+export async function freeHandle(name: string) {
+  const base =
+    name
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[^a-z0-9]+/g, ".")
+      .replace(/^\.+|\.+$/g, "")
+      .slice(0, 20) || "yapper";
+  const padded = base.length < 3 ? `${base}.yap` : base;
+  for (let i = 0; i < 50; i++) {
+    const candidate = i === 0 ? padded : `${padded}${Math.floor(Math.random() * 9000) + 100}`;
+    const [taken] = await db.select({ id: users.id }).from(users).where(eq(users.handle, candidate));
+    if (!taken) return candidate;
+  }
+  return `${padded}${Date.now().toString(36)}`;
+}

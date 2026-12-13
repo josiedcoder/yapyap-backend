@@ -1,0 +1,25 @@
+/** The gift catalogue. Hosts earn one Star for every coin a gift costs. */
+export const GIFTS = [
+  { id: "rose", name: "Rose", coins: 1 },
+  { id: "clap", name: "Applause", coins: 5 },
+  { id: "mic", name: "Microphone", coins: 20 },
+  { id: "fire", name: "Fire", coins: 50 },
+  { id: "crown", name: "Crown", coins: 199 },
+  { id: "rocket", name: "Rocket", coins: 999 },
+] as const;
+
+export type GiftId = (typeof GIFTS)[number]["id"];
+
+export function giftById(id: string) {
+  return GIFTS.find((gift) => gift.id === id);
+}
+
+/** Coin packs. Prices are what the stores will charge once in-app purchase is on. */
+export const COIN_PACKS = [
+  { id: "c100", coins: 100, price: "₦1,500" },
+  { id: "c300", coins: 300, price: "₦4,200" },
+  { id: "c600", coins: 600, price: "₦8,000", bonus: 30 },
+  { id: "c1200", coins: 1200, price: "₦15,500", bonus: 100, popular: true },
+  { id: "c3000", coins: 3000, price: "₦37,000", bonus: 300 },
+  { id: "c6000", coins: 6000, price: "₦72,000", bonus: 800 },
+] as const;

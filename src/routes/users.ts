@@ -1,0 +1,272 @@
+import { and, asc, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
+import { Router } from "express";
+import { z } from "zod";
+import { db } from "../db/client.js";
+import { blocks, events, follows, houseMembers, houses, lives, profileVisits, reports, stories, users } from "../db/schema.js";
+import { eventViews } from "./events.js";
+import { houseViews } from "./houses.js";
+import { HttpError, notFound } from "../lib/errors.js";
+import { compact } from "../lib/format.js";
+import { claimUpload } from "../lib/uploads.js";
+import { meView } from "../lib/me.js";
+import { notify } from "../lib/notify.js";
+import { handleSchema } from "../lib/params.js";
+import { followingSet, peopleByIds, type Person } from "../lib/views.js";
+import { currentUserId, requireAuth } from "../middleware/auth.js";
+import { mediaUrl } from "../storage.js";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A user by id or handle, or 404. */
+export async function findUser(idOrHandle: string) {
+  const value = String(idOrHandle).replace(/^@/, "").toLowerCase();
+  const [user] = await db
+    .select()
+    .from(users)
+    .where(UUID.test(value) ? eq(users.id, value) : eq(users.handle, value));
+  if (!user) throw notFound("person");
+  return user;
+}
+
+export async function momentsOf(userId: string, limit = 12) {
+  const rows = await db.select().from(stories).where(eq(stories.userId, userId)).orderBy(desc(stories.createdAt)).limit(limit);
+  return rows.map((s) => ({
+    id: s.id,
+    image: mediaUrl(s.kind === "image" ? s.media : s.poster),
+    video: s.kind === "video" ? mediaUrl(s.media) : null,
+  }));
+}
+
+export function meRoutes() {
+  const router = Router();
+  router.use(requireAuth);
+
+  router.get("/", async (req, res) => {
+    res.json(await meView(currentUserId(req)));
+  });
+
+  router.patch("/", async (req, res) => {
+    const me = currentUserId(req);
+    const body = z
+      .object({
+        name: z.string().trim().min(1).max(60).optional(),
+        handle: handleSchema.optional(),
+        bio: z.string().trim().max(300).optional(),
+        city: z.string().trim().max(60).nullish(),
+        nationality: z.string().trim().max(60).nullish(),
+        job: z.string().trim().max(60).nullish(),
+        languages: z.string().trim().max(120).nullish(),
+        avatar: z.string().nullish(),
+        photo: z.string().nullish(),
+        giftToMessage: z.number().int().min(1).max(10000).nullish(),
+        profileDone: z.boolean().optional(),
+      })
+      .parse(req.body);
+    if (body.handle) {
+      const [taken] = await db.select({ id: users.id }).from(users).where(eq(users.handle, body.handle));
+      if (taken && taken.id !== me) throw new HttpError(409, "handle_taken", "That username is taken");
+    }
+    const avatar = body.avatar ? await claimUpload(me, body.avatar, ["avatar"]) : body.avatar;
+    const photo = body.photo ? await claimUpload(me, body.photo, ["photo", "avatar"]) : body.photo;
+    await db
+      .update(users)
+      .set({
+        ...body,
+        ...(avatar !== undefined && { avatar }),
+        ...(photo !== undefined && { photo }),
+      })
+      .where(eq(users.id, me));
+    res.json(await meView(me));
+  });
+
+  /** Deletes the account and everything in it, as the App Store requires. */
+  router.delete("/", async (req, res) => {
+    await db.delete(users).where(eq(users.id, currentUserId(req)));
+    res.status(204).end();
+  });
+
+  router.get("/blocked", async (req, res) => {
+    const rows = await db.select({ id: blocks.blockedId }).from(blocks).where(eq(blocks.blockerId, currentUserId(req))).orderBy(desc(blocks.createdAt));
+    const people = await peopleByIds(rows.map((r) => r.id));
+    res.json({ people: rows.map((r) => people.get(r.id)).filter(Boolean) });
+  });
+
+  router.get("/visitors", async (req, res) => {
+    const me = currentUserId(req);
+    const rows = await db
+      .select()
+      .from(profileVisits)
+      .where(eq(profileVisits.userId, me))
+      .orderBy(desc(profileVisits.at))
+      .limit(100);
+    const people = await peopleByIds(rows.map((r) => r.visitorId));
+    res.json({
+      visitors: rows
+        .filter((r) => people.has(r.visitorId))
+        .map((r) => ({ person: people.get(r.visitorId)!, at: r.at.toISOString(), via: r.via })),
+    });
+  });
+
+  return router;
+}
+
+export function userRoutes() {
+  const router = Router();
+
+  router.get("/:id", async (req, res) => {
+    const user = await findUser(req.params.id);
+    const viewer = req.userId;
+    const [counts] = await db
+      .select({
+        followers: sql<number>`(${users.baseFollowers} + (select count(*)::int from ${follows} where ${follows.followeeId} = ${user.id}))`,
+        following: sql<number>`(select count(*)::int from ${follows} where ${follows.followerId} = ${user.id})`,
+      })
+      .from(users)
+      .where(eq(users.id, user.id));
+    const person = (await peopleByIds([user.id])).get(user.id)!;
+    const [live] = await db
+      .select({ id: lives.id })
+      .from(lives)
+      .where(and(eq(lives.hostId, user.id), eq(lives.status, "live")));
+    let isFollowing = false;
+    let followsYou = false;
+    let blocked = false;
+    if (viewer && viewer !== user.id) {
+      isFollowing = (await followingSet(viewer, [user.id])).has(user.id);
+      followsYou = (await followingSet(user.id, [viewer])).has(viewer);
+      const [b] = await db
+        .select()
+        .from(blocks)
+        .where(and(eq(blocks.blockerId, viewer), eq(blocks.blockedId, user.id)));
+      blocked = !!b;
+      const via = typeof req.query.via === "string" ? req.query.via.slice(0, 40) : null;
+      await db
+        .insert(profileVisits)
+        .values({ userId: user.id, visitorId: viewer, via })
+        .onConflictDoUpdate({ target: [profileVisits.userId, profileVisits.visitorId], set: { at: sql`now()`, via } });
+    }
+    const eventRows = await db
+      .select()
+      .from(events)
+      .where(and(eq(events.hostId, user.id), gte(events.startsAt, sql`now() - interval '6 hours'`)))
+      .orderBy(asc(events.startsAt))
+      .limit(10);
+    const memberOf = db.select({ id: houseMembers.houseId }).from(houseMembers).where(and(eq(houseMembers.userId, user.id), eq(houseMembers.status, "member")));
+    const houseRows = await db
+      .select()
+      .from(houses)
+      .where(or(eq(houses.hostId, user.id), inArray(houses.id, memberOf)))
+      .orderBy(desc(houses.createdAt))
+      .limit(10);
+    res.json({
+      person,
+      events: await eventViews(eventRows, viewer),
+      houses: await houseViews(houseRows, viewer),
+      bio: user.bio,
+      following: compact(counts?.following ?? 0),
+      followers: compact(counts?.followers ?? 0),
+      starsEarned: compact(user.starsTotal),
+      giftsSent: compact(user.coinsSpent),
+      joined: `Joined ${user.createdAt.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}`,
+      languages: user.languages ?? "English",
+      moments: await momentsOf(user.id),
+      giftToMessage: user.giftToMessage,
+      isFollowing,
+      followsYou,
+      blocked,
+      liveId: live?.id ?? null,
+      isMe: viewer === user.id,
+    });
+  });
+
+  async function listOf(rows: { id: string }[], viewer?: string) {
+    const people = await peopleByIds(rows.map((r) => r.id));
+    const following = await followingSet(viewer, rows.map((r) => r.id));
+    return rows
+      .filter((r) => people.has(r.id))
+      .map((r) => ({ person: people.get(r.id)! as Person, isFollowing: following.has(r.id) }));
+  }
+
+  router.get("/:id/followers", async (req, res) => {
+    const user = await findUser(req.params.id);
+    const rows = await db
+      .select({ id: follows.followerId })
+      .from(follows)
+      .where(eq(follows.followeeId, user.id))
+      .orderBy(desc(follows.createdAt))
+      .limit(200);
+    res.json({ people: await listOf(rows, req.userId) });
+  });
+
+  router.get("/:id/following", async (req, res) => {
+    const user = await findUser(req.params.id);
+    const rows = await db
+      .select({ id: follows.followeeId })
+      .from(follows)
+      .where(eq(follows.followerId, user.id))
+      .orderBy(desc(follows.createdAt))
+      .limit(200);
+    res.json({ people: await listOf(rows, req.userId) });
+  });
+
+  router.post("/:id/follow", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const user = await findUser(req.params.id);
+    if (user.id === me) throw new HttpError(400, "self", "You can't follow yourself");
+    const added = await db.insert(follows).values({ followerId: me, followeeId: user.id }).onConflictDoNothing().returning();
+    if (added.length) {
+      // Counts toward the "new followers" of a live they're in right now.
+      await db
+        .update(lives)
+        .set({ newFollowers: sql`${lives.newFollowers} + 1` })
+        .where(and(eq(lives.hostId, user.id), eq(lives.status, "live")));
+      const [actor] = await db.select({ name: users.name }).from(users).where(eq(users.id, me));
+      await notify({ userId: user.id, actorId: me, kind: "follow", text: "started following you", target: { user: me } });
+      void actor;
+    }
+    res.json({ isFollowing: true });
+  });
+
+  router.delete("/:id/follow", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const user = await findUser(req.params.id);
+    await db.delete(follows).where(and(eq(follows.followerId, me), eq(follows.followeeId, user.id)));
+    res.json({ isFollowing: false });
+  });
+
+  router.post("/:id/block", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const user = await findUser(req.params.id);
+    if (user.id === me) throw new HttpError(400, "self", "You can't block yourself");
+    await db.insert(blocks).values({ blockerId: me, blockedId: user.id }).onConflictDoNothing();
+    await db
+      .delete(follows)
+      .where(sql`(${follows.followerId} = ${me} and ${follows.followeeId} = ${user.id}) or (${follows.followerId} = ${user.id} and ${follows.followeeId} = ${me})`);
+    res.json({ blocked: true });
+  });
+
+  router.delete("/:id/block", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const user = await findUser(req.params.id);
+    await db.delete(blocks).where(and(eq(blocks.blockerId, me), eq(blocks.blockedId, user.id)));
+    res.json({ blocked: false });
+  });
+
+  return router;
+}
+
+export function reportRoutes() {
+  const router = Router();
+  router.post("/", requireAuth, async (req, res) => {
+    const body = z
+      .object({
+        subject: z.enum(["user", "live", "story", "message", "house_post", "event", "house"]),
+        subjectId: z.string().min(1).max(100),
+        reason: z.string().trim().min(1).max(500),
+      })
+      .parse(req.body);
+    await db.insert(reports).values({ ...body, reporterId: currentUserId(req) });
+    res.status(201).json({ ok: true });
+  });
+  return router;
+}

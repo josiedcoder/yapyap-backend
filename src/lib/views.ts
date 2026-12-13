@@ -1,0 +1,90 @@
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { db } from "../db/client.js";
+import { blocks, follows, users } from "../db/schema.js";
+import { mediaUrl } from "../storage.js";
+import { compact, level } from "./format.js";
+
+export type UserRow = typeof users.$inferSelect;
+
+/** What the app calls a Person: enough for an avatar, a name and a tile. */
+export type Person = {
+  id: string;
+  handle: string;
+  name: string;
+  initial: string;
+  avatar: string | null;
+  photo: string | null;
+  verified: boolean;
+  city: string | null;
+  job: string | null;
+  nationality: string | null;
+  followers: string;
+  followerCount: number;
+  /** Wealth level (coins spent) and charm level (Stars earned), as on Bigo. */
+  level: number;
+  charm: number;
+  starsTotal: number;
+  online: boolean;
+};
+
+const followerCount = sql<number>`(${users.baseFollowers} + (select count(*)::int from ${follows} where ${follows.followeeId} = ${users.id}))`;
+
+export function initialOf(name: string) {
+  return (name.replace(/^(DJ|Auntie|Uncle|MC)\s+/i, "")[0] ?? "?").toUpperCase();
+}
+
+export function toPerson(row: UserRow, followers = 0): Person {
+  return {
+    id: row.id,
+    handle: row.handle,
+    name: row.name,
+    initial: initialOf(row.name),
+    avatar: mediaUrl(row.avatar),
+    photo: mediaUrl(row.photo ?? row.avatar),
+    verified: row.verified,
+    city: row.city,
+    job: row.job,
+    nationality: row.nationality,
+    followers: compact(followers),
+    followerCount: followers,
+    level: level(row.coinsSpent),
+    charm: level(row.starsTotal),
+    starsTotal: row.starsTotal,
+    online: row.demo || (!!row.onlineUntil && row.onlineUntil > new Date()),
+  };
+}
+
+/** People by id, with follower counts, in one query. */
+export async function peopleByIds(ids: string[]): Promise<Map<string, Person>> {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (!unique.length) return new Map();
+  const rows = await db.select({ user: users, followers: followerCount }).from(users).where(inArray(users.id, unique));
+  return new Map(rows.map((r) => [r.user.id, toPerson(r.user, r.followers)]));
+}
+
+export async function personById(id: string) {
+  return (await peopleByIds([id])).get(id) ?? null;
+}
+
+/** People this person follows, as a set, for "following" flags. */
+export async function followingSet(viewerId: string | undefined, among?: string[]) {
+  if (!viewerId) return new Set<string>();
+  if (among && !among.length) return new Set<string>();
+  const rows = await db
+    .select({ id: follows.followeeId })
+    .from(follows)
+    .where(and(eq(follows.followerId, viewerId), among ? inArray(follows.followeeId, among) : undefined));
+  return new Set(rows.map((r) => r.id));
+}
+
+/** Everyone this person blocked or was blocked by: hidden from each other. */
+export async function hiddenSet(viewerId: string | undefined) {
+  if (!viewerId) return new Set<string>();
+  const rows = await db
+    .select({ a: blocks.blockerId, b: blocks.blockedId })
+    .from(blocks)
+    .where(sql`${blocks.blockerId} = ${viewerId} or ${blocks.blockedId} = ${viewerId}`);
+  return new Set(rows.map((r) => (r.a === viewerId ? r.b : r.a)));
+}
+
+export { followerCount };

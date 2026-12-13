@@ -1,0 +1,466 @@
+import { randomBytes } from "node:crypto";
+import { and, desc, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
+import { Router } from "express";
+import { z } from "zod";
+import { config } from "../config.js";
+import { db } from "../db/client.js";
+import { follows, giftSends, houses, liveMessages, liveStage, lives, users } from "../db/schema.js";
+import { callsService } from "../lib/calls-service.js";
+import { HttpError, notFound } from "../lib/errors.js";
+import { compact } from "../lib/format.js";
+import { giftById } from "../lib/gifts.js";
+import { notify } from "../lib/notify.js";
+import { parseId } from "../lib/params.js";
+import { claimUpload } from "../lib/uploads.js";
+import { followingSet, hiddenSet, peopleByIds, type Person } from "../lib/views.js";
+import { announceWallet, earnStars, spendCoins } from "../lib/wallet.js";
+import { logger } from "../logger.js";
+import { publish, rooms } from "../realtime/publish.js";
+import { currentUserId, requireAuth } from "../middleware/auth.js";
+import { mediaUrl } from "../storage.js";
+
+// A live is a LiveKit room from the calls service, named by the live's id. The host and
+// guests on stage publish camera and mic; viewers (guests too) join hidden and only watch.
+// Chat, gifts and the stage go over Socket.IO in the live's room. Seeded lives play a
+// sample clip or photo instead (demo) and never end.
+
+type LiveRow = typeof lives.$inferSelect;
+const MAX_ON_STAGE = 8;
+const ROOM = { metadata: "{}", maxParticipants: 0, emptyTimeoutSeconds: 600, participantEvents: "publishers" as const };
+
+export type LiveView = {
+  id: string;
+  kind: "solo" | "group";
+  host: Person;
+  title: string | null;
+  category: string;
+  image: string | null;
+  video: string | null;
+  poster: string | null;
+  guests: Person[];
+  house: { id: string; name: string } | null;
+  viewers: string;
+  viewerCount: number;
+  stars: string;
+  starCount: number;
+  isNew: boolean;
+  following: boolean;
+  demo: boolean;
+  startedAt: string;
+  status: "live" | "ended";
+};
+
+/** Lives as the app shows them, with hosts, guests on stage and house names. */
+export async function liveViews(rows: LiveRow[], viewerId?: string): Promise<LiveView[]> {
+  if (!rows.length) return [];
+  const ids = rows.map((r) => r.id);
+  const stage = await db
+    .select({ liveId: liveStage.liveId, userId: liveStage.userId })
+    .from(liveStage)
+    .where(and(inArray(liveStage.liveId, ids), eq(liveStage.status, "on")))
+    .orderBy(liveStage.createdAt);
+  const houseIds = rows.map((r) => r.houseId).filter((x): x is string => !!x);
+  const houseRows = houseIds.length
+    ? await db.select({ id: houses.id, slug: houses.slug, name: houses.name }).from(houses).where(inArray(houses.id, houseIds))
+    : [];
+  const people = await peopleByIds([...rows.map((r) => r.hostId), ...stage.map((s) => s.userId)]);
+  const following = await followingSet(viewerId, rows.map((r) => r.hostId));
+  return rows
+    .filter((r) => people.has(r.hostId))
+    .map((r) => {
+      const host = people.get(r.hostId)!;
+      const house = houseRows.find((h) => h.id === r.houseId);
+      return {
+        id: r.id,
+        kind: r.kind,
+        host,
+        title: r.title,
+        category: r.category,
+        image: mediaUrl(r.cover) ?? (r.demoPoster ? mediaUrl(r.demoPoster) : host.photo),
+        video: mediaUrl(r.demoVideo),
+        poster: mediaUrl(r.demoPoster),
+        guests: stage.filter((s) => s.liveId === r.id && people.has(s.userId)).map((s) => people.get(s.userId)!),
+        house: house ? { id: house.slug, name: house.name } : null,
+        viewers: compact(r.viewers),
+        viewerCount: r.viewers,
+        stars: compact(r.stars),
+        starCount: r.stars,
+        isNew: r.startedAt.getTime() > Date.now() - 45 * 60000,
+        following: following.has(r.hostId),
+        demo: r.demo,
+        startedAt: r.startedAt.toISOString(),
+        status: r.status,
+      };
+    });
+}
+
+async function liveOr404(id: string) {
+  const [live] = await db.select().from(lives).where(eq(lives.id, parseId(id, "live")));
+  if (!live) throw notFound("live");
+  return live;
+}
+
+async function hostName(id: string) {
+  const [u] = await db.select({ name: users.name }).from(users).where(eq(users.id, id));
+  return u?.name ?? "Host";
+}
+
+async function topGifters(liveId: string, limit = 10) {
+  const rows = await db
+    .select({ id: giftSends.fromId, coins: sql<number>`sum(${giftSends.coins})::int` })
+    .from(giftSends)
+    .where(eq(giftSends.liveId, liveId))
+    .groupBy(giftSends.fromId)
+    .orderBy(desc(sql`sum(${giftSends.coins})`))
+    .limit(limit);
+  const people = await peopleByIds(rows.map((r) => r.id));
+  return rows.filter((r) => people.has(r.id)).map((r) => ({ person: people.get(r.id)!, coins: r.coins }));
+}
+
+async function stageOf(liveId: string) {
+  const rows = await db.select().from(liveStage).where(eq(liveStage.liveId, liveId)).orderBy(liveStage.createdAt);
+  const people = await peopleByIds(rows.map((r) => r.userId));
+  const pick = (status: string) => rows.filter((r) => r.status === status && people.has(r.userId)).map((r) => people.get(r.userId)!);
+  return { on: pick("on"), requests: pick("requested"), invited: pick("invited") };
+}
+
+async function announceStage(liveId: string) {
+  publish(rooms.live(liveId), "live:stage", { liveId, ...(await stageOf(liveId)) });
+}
+
+/** Ends a live once: tells everyone, then closes the media room. */
+export async function endLive(liveId: string) {
+  const [ended] = await db
+    .update(lives)
+    .set({ status: "ended", endedAt: sql`now()`, viewers: 0 })
+    .where(and(eq(lives.id, liveId), eq(lives.status, "live")))
+    .returning();
+  if (!ended) return null;
+  await db.delete(liveStage).where(eq(liveStage.liveId, liveId));
+  publish(rooms.live(liveId), "live:ended", { liveId });
+  if (!ended.demo) setTimeout(() => void callsService.closeRoom(liveId).catch(() => {}), 4000).unref();
+  return ended;
+}
+
+async function summaryOf(live: LiveRow) {
+  const end = live.endedAt ?? new Date();
+  const [gifts] = await db
+    .select({ n: sql<number>`coalesce(sum(${giftSends.count}),0)::int` })
+    .from(giftSends)
+    .where(eq(giftSends.liveId, live.id));
+  return {
+    liveId: live.id,
+    seconds: Math.round((end.getTime() - live.startedAt.getTime()) / 1000),
+    peakViewers: live.peakViewers,
+    stars: live.stars,
+    starsValue: Math.round(live.stars * config.STAR_VALUE_NGN),
+    newFollowers: live.newFollowers,
+    gifts: gifts?.n ?? 0,
+    topGifters: await topGifters(live.id, 3),
+  };
+}
+
+/** Ends lives whose host's app stopped checking in (closed, crashed, lost signal). */
+export function startLiveSweep() {
+  const timer = setInterval(() => {
+    void (async () => {
+      const stale = await db
+        .select({ id: lives.id })
+        .from(lives)
+        .where(
+          and(
+            eq(lives.status, "live"),
+            eq(lives.demo, false),
+            lt(lives.hostSeenAt, sql`now() - make_interval(secs => ${config.LIVE_HOST_GRACE_SECONDS})`),
+          ),
+        );
+      for (const live of stale) await endLive(live.id);
+    })().catch((err) => logger.error({ err }, "live sweep failed"));
+  }, 30_000);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+export function liveRoutes() {
+  const router = Router();
+
+  router.get("/", async (req, res) => {
+    const tab = String(req.query.tab ?? "Popular");
+    const viewer = req.userId;
+    let where = eq(lives.status, "live");
+    if (tab === "Group") where = and(where, eq(lives.kind, "group"))!;
+    if (tab === "Following") {
+      if (!viewer) return void res.json({ lives: [] });
+      where = and(where, sql`${lives.hostId} in (select ${follows.followeeId} from ${follows} where ${follows.followerId} = ${viewer})`)!;
+    }
+    if (tab === "Nearby") {
+      const [me] = viewer ? await db.select({ city: users.city }).from(users).where(eq(users.id, viewer)) : [];
+      const city = me?.city ?? (typeof req.query.city === "string" ? req.query.city : "Lagos");
+      where = and(where, sql`${lives.hostId} in (select id from users where lower(city) = lower(${city}))`)!;
+    }
+    if (tab === "New") where = and(where, gte(lives.startedAt, sql`now() - interval '45 minutes'`))!;
+    if (typeof req.query.house === "string") {
+      where = and(where, sql`${lives.houseId} in (select id from houses where slug = ${req.query.house} or id::text = ${req.query.house})`)!;
+    }
+    const rows = await db.select().from(lives).where(where).orderBy(desc(lives.viewers), desc(lives.startedAt)).limit(60);
+    const hidden = await hiddenSet(viewer);
+    res.json({ lives: (await liveViews(rows, viewer)).filter((l) => !hidden.has(l.host.id)) });
+  });
+
+  router.get("/:id", async (req, res) => {
+    const live = await liveOr404(req.params.id);
+    const viewer = req.userId;
+    const [view] = await liveViews([live], viewer);
+    if (!view) throw notFound("live");
+    const recent = await db
+      .select()
+      .from(liveMessages)
+      .where(eq(liveMessages.liveId, live.id))
+      .orderBy(desc(liveMessages.createdAt))
+      .limit(40);
+    const authors = await peopleByIds(recent.map((m) => m.userId ?? ""));
+    const stage = await stageOf(live.id);
+    const [mine] = viewer
+      ? await db.select().from(liveStage).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, viewer)))
+      : [];
+    res.json({
+      live: view,
+      isHost: viewer === live.hostId,
+      topGifters: await topGifters(live.id),
+      messages: recent.reverse().map((m) => ({ id: m.id, kind: m.kind, text: m.text, user: m.userId ? authors.get(m.userId) ?? null : null })),
+      stage: { on: stage.on, requests: viewer === live.hostId ? stage.requests : [], invited: viewer === live.hostId ? stage.invited : [] },
+      myStage: mine?.status ?? null,
+      summary: live.status === "ended" ? await summaryOf(live) : null,
+    });
+  });
+
+  /** Goes live. A person has one live at a time, so any other is ended first. */
+  router.post("/", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const body = z
+      .object({
+        title: z.string().trim().max(80).nullish(),
+        category: z.string().trim().max(30).default("Chat"),
+        kind: z.enum(["solo", "group"]).default("solo"),
+        house: z.string().nullish(),
+        cover: z.string().nullish(),
+      })
+      .parse(req.body);
+    const mine = await db.select({ id: lives.id }).from(lives).where(and(eq(lives.hostId, me), eq(lives.status, "live")));
+    for (const other of mine) await endLive(other.id);
+    let houseId: string | null = null;
+    if (body.house) {
+      const [house] = await db.select().from(houses).where(sql`${houses.slug} = ${body.house} or ${houses.id}::text = ${body.house}`);
+      if (!house) throw notFound("house");
+      if (house.hostId !== me) throw new HttpError(403, "not_host", "Only the house's host can go live in it");
+      houseId = house.id;
+    }
+    const cover = await claimUpload(me, body.cover, ["live"]);
+    const [live] = await db
+      .insert(lives)
+      .values({ hostId: me, title: body.title || null, category: body.category, kind: body.kind, houseId, cover })
+      .returning();
+    await callsService.openRoom(live!.id, ROOM);
+    const media = await callsService.joinToken(live!.id, me, await hostName(me), { canPublish: true });
+    // Followers hear about it.
+    const fans = await db.select({ id: follows.followerId }).from(follows).where(eq(follows.followeeId, me));
+    await notify(
+      fans.map((f) => ({
+        userId: f.id,
+        actorId: me,
+        kind: "live" as const,
+        text: `is live${body.title ? `: ${body.title}` : ""}`,
+        target: { live: live!.id },
+      })),
+    );
+    const [view] = await liveViews([live!], me);
+    res.status(201).json({ live: view, media });
+  });
+
+  /** A token for the media room: host and guests on stage publish, everyone else watches. */
+  router.post("/:id/token", async (req, res) => {
+    const live = await liveOr404(req.params.id);
+    if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
+    if (live.demo) return void res.json({ demo: true });
+    const viewer = req.userId;
+    if (viewer === live.hostId) {
+      return void res.json({ media: await callsService.joinToken(live.id, viewer, await hostName(viewer), { canPublish: true }), role: "host" });
+    }
+    if (viewer) {
+      const [seat] = await db
+        .select()
+        .from(liveStage)
+        .where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, viewer), eq(liveStage.status, "on")));
+      if (seat) {
+        return void res.json({ media: await callsService.joinToken(live.id, viewer, await hostName(viewer), { canPublish: true }), role: "guest" });
+      }
+    }
+    const identity = viewer ? `v-${viewer}` : `guest-${randomBytes(6).toString("hex")}`;
+    const media = await callsService.joinToken(live.id, identity, "Viewer", { canPublish: false, canPublishData: false, hidden: true });
+    res.json({ media, role: "viewer" });
+  });
+
+  router.post("/:id/heartbeat", requireAuth, async (req, res) => {
+    const live = await liveOr404(req.params.id);
+    if (live.hostId !== currentUserId(req)) throw new HttpError(403, "not_host", "Only the host can do this");
+    if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
+    await db.update(lives).set({ hostSeenAt: sql`now()` }).where(eq(lives.id, live.id));
+    res.json({ ok: true, stars: live.stars, viewers: live.viewers });
+  });
+
+  router.post("/:id/end", requireAuth, async (req, res) => {
+    const live = await liveOr404(req.params.id);
+    if (live.hostId !== currentUserId(req)) throw new HttpError(403, "not_host", "Only the host can end the live");
+    const ended = (await endLive(live.id)) ?? live;
+    res.json({ summary: await summaryOf(ended) });
+  });
+
+  router.post("/:id/messages", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const live = await liveOr404(req.params.id);
+    if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
+    const { text } = z.object({ text: z.string().trim().min(1).max(300) }).parse(req.body);
+    const [message] = await db.insert(liveMessages).values({ liveId: live.id, userId: me, kind: "chat", text }).returning();
+    const user = (await peopleByIds([me])).get(me) ?? null;
+    const payload = { id: message!.id, kind: "chat", text, user };
+    publish(rooms.live(live.id), "live:message", { liveId: live.id, ...payload });
+    res.status(201).json(payload);
+  });
+
+  /** Sends a gift: coins leave the sender, Stars go to the host (or a guest on stage). */
+  router.post("/:id/gifts", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const live = await liveOr404(req.params.id);
+    if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
+    const body = z
+      .object({ giftId: z.string(), count: z.number().int().min(1).max(99).default(1), to: z.uuid().nullish() })
+      .parse(req.body);
+    const gift = giftById(body.giftId);
+    if (!gift) throw new HttpError(400, "bad_gift", "That gift doesn't exist");
+    let toId = live.hostId;
+    if (body.to && body.to !== live.hostId) {
+      const [seat] = await db
+        .select()
+        .from(liveStage)
+        .where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, body.to), eq(liveStage.status, "on")));
+      if (!seat) throw new HttpError(400, "not_on_stage", "They're not on stage any more");
+      toId = body.to;
+    }
+    if (toId === me) throw new HttpError(400, "self", "You can't send yourself a gift");
+    const coins = gift.coins * body.count;
+    const toName = await hostName(toId);
+    const fromName = await hostName(me);
+    const result = await db.transaction(async (tx) => {
+      const left = await spendCoins(tx, me, coins, "gift", `${gift.name}${body.count > 1 ? ` ×${body.count}` : ""} to ${toName}`);
+      const earned = await earnStars(tx, toId, coins, "live_gift", `${gift.name}${body.count > 1 ? ` ×${body.count}` : ""} from ${fromName}`);
+      await tx.insert(giftSends).values({ fromId: me, toId, liveId: live.id, giftId: gift.id, count: body.count, coins });
+      const [updated] = await tx
+        .update(lives)
+        .set({ stars: sql`${lives.stars} + ${coins}` })
+        .where(eq(lives.id, live.id))
+        .returning({ stars: lives.stars });
+      await tx.insert(liveMessages).values({
+        liveId: live.id,
+        userId: me,
+        kind: "gift",
+        text: `sent ${body.count > 1 ? `${body.count} ` : "a "}${gift.name}${body.count > 1 ? "s" : ""}${toId !== live.hostId ? ` to ${toName}` : ""}`,
+      });
+      return { left, earned, liveStars: updated?.stars ?? 0 };
+    });
+    const from = (await peopleByIds([me])).get(me) ?? null;
+    publish(rooms.live(live.id), "live:gift", {
+      liveId: live.id,
+      from,
+      to: { id: toId, name: toName },
+      gift,
+      count: body.count,
+      coins,
+      liveStars: result.liveStars,
+    });
+    announceWallet(me, { coins: result.left });
+    if (result.earned) announceWallet(toId, { stars: result.earned.stars });
+    if (coins >= 50) {
+      await notify({ userId: toId, actorId: me, kind: "gift", text: `sent you ${body.count > 1 ? `${body.count} ${gift.name}s` : `a ${gift.name}`} in your live`, target: { user: me } });
+    }
+    res.status(201).json({ coins: result.left, liveStars: result.liveStars });
+  });
+
+  /** A viewer asks to come on stage, or accepts the host's invitation. */
+  router.post("/:id/stage/request", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const live = await liveOr404(req.params.id);
+    if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
+    if (live.kind !== "group") throw new HttpError(400, "solo", "This is a solo live");
+    if (live.hostId === me) throw new HttpError(400, "host", "You're the host");
+    const [seat] = await db.select().from(liveStage).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, me)));
+    let status: "requested" | "on" = "requested";
+    if (seat?.status === "invited" || seat?.status === "on") {
+      const onCount = await db.$count(liveStage, and(eq(liveStage.liveId, live.id), eq(liveStage.status, "on")));
+      if (seat.status !== "on" && onCount >= MAX_ON_STAGE) throw new HttpError(409, "stage_full", "The stage is full");
+      status = "on";
+      await db.update(liveStage).set({ status: "on" }).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, me)));
+    } else {
+      await db.insert(liveStage).values({ liveId: live.id, userId: me, status: "requested" }).onConflictDoNothing();
+    }
+    await announceStage(live.id);
+    res.json({ status });
+  });
+
+  /** The host brings someone up: accepts their request, or invites them. */
+  router.post("/:id/stage/:userId/accept", requireAuth, async (req, res) => {
+    const live = await liveOr404(req.params.id);
+    if (live.hostId !== currentUserId(req)) throw new HttpError(403, "not_host", "Only the host can do this");
+    const userId = parseId(req.params.userId, "person");
+    const [seat] = await db.select().from(liveStage).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, userId)));
+    let status: "invited" | "on" = "invited";
+    if (seat?.status === "requested") {
+      const onCount = await db.$count(liveStage, and(eq(liveStage.liveId, live.id), eq(liveStage.status, "on")));
+      if (onCount >= MAX_ON_STAGE) throw new HttpError(409, "stage_full", "The stage is full");
+      status = "on";
+      await db.update(liveStage).set({ status }).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, userId)));
+    } else if (!seat) {
+      await db.insert(liveStage).values({ liveId: live.id, userId, status });
+    } else {
+      status = seat.status === "on" ? "on" : "invited";
+    }
+    publish(rooms.user(userId), status === "on" ? "stage:accepted" : "stage:invited", { liveId: live.id, host: await hostName(live.hostId) });
+    await announceStage(live.id);
+    res.json({ status });
+  });
+
+  /** Leaves the stage (a guest), or takes someone off it / declines them (the host). */
+  router.delete("/:id/stage/:userId", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const live = await liveOr404(req.params.id);
+    const userId = req.params.userId === "me" ? me : parseId(req.params.userId, "person");
+    if (userId !== me && live.hostId !== me) throw new HttpError(403, "not_host", "Only the host can do this");
+    const [removed] = await db
+      .delete(liveStage)
+      .where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, userId)))
+      .returning();
+    if (removed?.status === "on" && !live.demo) await callsService.removeParticipant(live.id, userId).catch(() => {});
+    if (userId !== me) publish(rooms.user(userId), "stage:removed", { liveId: live.id });
+    await announceStage(live.id);
+    res.json({ ok: true });
+  });
+
+  return router;
+}
+
+/** Lives a person hosted, newest first, with what each earned: for the earnings screen. */
+export async function pastLives(userId: string, limit = 20) {
+  const rows = await db
+    .select()
+    .from(lives)
+    .where(and(eq(lives.hostId, userId), ne(lives.status, "live")))
+    .orderBy(desc(lives.startedAt))
+    .limit(limit);
+  return rows.map((l) => ({
+    id: l.id,
+    title: l.title,
+    startedAt: l.startedAt.toISOString(),
+    seconds: Math.round(((l.endedAt ?? new Date()).getTime() - l.startedAt.getTime()) / 1000),
+    stars: l.stars,
+    peakViewers: l.peakViewers,
+  }));
+}

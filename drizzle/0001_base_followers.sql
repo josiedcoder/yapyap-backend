@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "base_followers" integer DEFAULT 0 NOT NULL;

@@ -1,0 +1,96 @@
+import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
+import { Router } from "express";
+import { db } from "../db/client.js";
+import { events, houses, lives, notifications, users } from "../db/schema.js";
+import { ago, dayGroup } from "../lib/format.js";
+import { hiddenSet, peopleByIds } from "../lib/views.js";
+import { currentUserId, requireAuth } from "../middleware/auth.js";
+import { mediaUrl } from "../storage.js";
+import { unreadMessages } from "./conversations.js";
+import { eventViews, myTickets } from "./events.js";
+import { houseViews } from "./houses.js";
+import { liveViews } from "./lives.js";
+
+export function notificationRoutes() {
+  const router = Router();
+  router.use(requireAuth);
+
+  router.get("/", async (req, res) => {
+    const me = currentUserId(req);
+    const rows = await db.select().from(notifications).where(eq(notifications.userId, me)).orderBy(desc(notifications.createdAt)).limit(100);
+    const people = await peopleByIds(rows.map((r) => r.actorId ?? ""));
+    res.json({
+      notices: rows.map((n) => ({
+        id: n.id,
+        kind: n.kind,
+        person: n.actorId ? (people.get(n.actorId) ?? null) : null,
+        text: n.text,
+        time: ago(n.createdAt),
+        image: mediaUrl(n.image),
+        unread: !n.readAt,
+        to: n.target ?? null,
+        day: dayGroup(n.createdAt),
+      })),
+    });
+  });
+
+  router.post("/read", async (req, res) => {
+    await db
+      .update(notifications)
+      .set({ readAt: sql`now()` })
+      .where(and(eq(notifications.userId, currentUserId(req)), isNull(notifications.readAt)));
+    res.json({ ok: true });
+  });
+
+  return router;
+}
+
+/** Counts for the badges on the tabs and header. */
+export function badgeRoutes() {
+  const router = Router();
+  router.get("/", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const [n] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(notifications)
+      .where(and(eq(notifications.userId, me), isNull(notifications.readAt)));
+    res.json({ notifications: n?.n ?? 0, messages: await unreadMessages(me) });
+  });
+  return router;
+}
+
+export function ticketRoutes() {
+  const router = Router();
+  router.get("/", requireAuth, async (req, res) => {
+    res.json({ tickets: await myTickets(currentUserId(req)) });
+  });
+  return router;
+}
+
+export function searchRoutes() {
+  const router = Router();
+  router.get("/", async (req, res) => {
+    const q = String(req.query.q ?? "").trim().slice(0, 60);
+    if (!q) return void res.json({ people: [], lives: [], events: [], houses: [] });
+    const like = `%${q.replace(/^[@#]/, "").replace(/[%_]/g, "")}%`;
+    const hidden = await hiddenSet(req.userId);
+    const [userRows, liveRows, eventRows, houseRows] = await Promise.all([
+      db.select({ id: users.id }).from(users).where(or(ilike(users.name, like), ilike(users.handle, like), ilike(users.job, like), ilike(users.city, like))).limit(20),
+      db
+        .select()
+        .from(lives)
+        .where(and(eq(lives.status, "live"), or(ilike(lives.title, like), ilike(lives.category, like), sql`${lives.hostId} in (select id from users where name ilike ${like})`)))
+        .limit(20),
+      db.select().from(events).where(and(sql`${events.startsAt} > now() - interval '3 hours'`, or(ilike(events.title, like), ilike(events.place, like)))).limit(20),
+      db.select().from(houses).where(or(ilike(houses.name, like), ilike(houses.about, like), sql`array_to_string(${houses.tags}, ' ') ilike ${like}`)).limit(20),
+    ]);
+    const people = await peopleByIds(userRows.map((u) => u.id));
+    res.json({
+      people: [...people.values()].filter((p) => !hidden.has(p.id)),
+      lives: (await liveViews(liveRows, req.userId)).filter((l) => !hidden.has(l.host.id)),
+      events: await eventViews(eventRows, req.userId),
+      houses: await houseViews(houseRows, req.userId),
+    });
+  });
+  return router;
+}

@@ -1,0 +1,102 @@
+import cors from "cors";
+import { sql } from "drizzle-orm";
+import express, { Router } from "express";
+import helmet from "helmet";
+import { pinoHttp } from "pino-http";
+import { config } from "./config.js";
+import { db } from "./db/client.js";
+import { logger } from "./logger.js";
+import { authenticate } from "./middleware/auth.js";
+import { errorHandler, notFoundHandler } from "./middleware/errors.js";
+import { apiLimiter } from "./middleware/rate-limit.js";
+import { redis } from "./redis.js";
+import { MEDIA_ROOT, readUploadToken, saveUpload, SEED_ROOT } from "./storage.js";
+import { authRoutes } from "./routes/auth.js";
+import { conversationRoutes } from "./routes/conversations.js";
+import { eventRoutes } from "./routes/events.js";
+import { houseRoutes } from "./routes/houses.js";
+import { liveRoutes } from "./routes/lives.js";
+import { badgeRoutes, notificationRoutes, searchRoutes, ticketRoutes } from "./routes/misc.js";
+import { discoverRoutes, storyRoutes } from "./routes/stories.js";
+import { meRoutes, reportRoutes, userRoutes } from "./routes/users.js";
+import { catalogRoutes, rankingRoutes, uploadRoutes, walletRoutes } from "./routes/wallet.js";
+
+/** Builds the app. Connect Redis first: the rate limiters load their scripts here. */
+export function createApp() {
+  const app = express();
+  app.set("trust proxy", config.TRUST_PROXY);
+
+  app.use(
+    pinoHttp({
+      logger,
+      autoLogging: { ignore: (req) => req.url === "/health" },
+      // One line per request; headers stay out of the logs.
+      serializers: {
+        req: (req) => ({ id: req.id, method: req.method, url: req.originalUrl ?? req.url }),
+        res: (res) => ({ statusCode: res.statusCode }),
+      },
+      customLogLevel: (_req, res, err) => (err || res.statusCode >= 500 ? "error" : "info"),
+      // Routers rewrite req.url, so use the original.
+      customSuccessMessage: (req, res, ms) =>
+        `${req.method} ${(req as express.Request).originalUrl} ${res.statusCode} ${Math.round(ms)}ms`,
+    }),
+  );
+  // Media files and uploads (disk storage). Before helmet, so pictures load anywhere.
+  const mediaHeaders = { maxAge: "7d", immutable: true, setHeaders: (res: express.Response) => res.set("Cross-Origin-Resource-Policy", "cross-origin") };
+  app.use(`/media/${config.S3_PREFIX}seed`, express.static(SEED_ROOT, mediaHeaders));
+  app.use("/media", express.static(MEDIA_ROOT, mediaHeaders));
+  app.put("/upload/:token", async (req, res) => {
+    const upload = readUploadToken(req.params.token);
+    if (!upload) return void res.status(403).json({ error: { code: "bad_upload", message: "This upload link has expired" } });
+    if (req.get("content-type") !== upload.contentType) {
+      return void res.status(400).json({ error: { code: "bad_type", message: "Wrong file type" } });
+    }
+    try {
+      await saveUpload(upload.key, req, upload.size);
+      res.status(200).json({ ok: true });
+    } catch {
+      res.status(400).json({ error: { code: "upload_failed", message: "The upload didn't complete" } });
+    }
+  });
+  app.use(helmet());
+  app.use(cors({ origin: config.CORS_ORIGINS.length ? config.CORS_ORIGINS : true, maxAge: 600 }));
+  app.use(express.json({ limit: "200kb" }));
+
+  app.get("/health", async (_req, res) => {
+    const [postgres, cache] = await Promise.allSettled([
+      db.execute(sql`select 1`),
+      redis.ping(),
+    ]);
+    const ok = postgres.status === "fulfilled" && cache.status === "fulfilled";
+    res.status(ok ? 200 : 503).json({
+      status: ok ? "ok" : "degraded",
+      postgres: postgres.status === "fulfilled" ? "ok" : "down",
+      redis: cache.status === "fulfilled" ? "ok" : "down",
+    });
+  });
+
+  const v1 = Router();
+  v1.use("/auth", authRoutes());
+  v1.use("/me", meRoutes());
+  v1.use("/users", userRoutes());
+  v1.use("/reports", reportRoutes());
+  v1.use("/lives", liveRoutes());
+  v1.use("/stories", storyRoutes());
+  v1.use("/discover", discoverRoutes());
+  v1.use("/events", eventRoutes());
+  v1.use("/tickets", ticketRoutes());
+  v1.use("/houses", houseRoutes());
+  v1.use("/conversations", conversationRoutes());
+  v1.use("/notifications", notificationRoutes());
+  v1.use("/badges", badgeRoutes());
+  v1.use("/search", searchRoutes());
+  v1.use("/wallet", walletRoutes());
+  v1.use("/catalog", catalogRoutes());
+  v1.use("/rankings", rankingRoutes());
+  v1.use("/uploads", uploadRoutes());
+  app.use("/v1", apiLimiter(), authenticate, v1);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  return app;
+}

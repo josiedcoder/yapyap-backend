@@ -1,0 +1,357 @@
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+// Media columns hold an object key in the bucket ("yapyap/media/...", "yapyap/seed/...")
+// or a full URL; the API turns keys into signed links when it answers.
+
+const id = () => uuid("id").primaryKey().defaultRandom();
+const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
+
+export const users = pgTable(
+  "users",
+  {
+    id: id(),
+    handle: text("handle").notNull(),
+    name: text("name").notNull(),
+    email: text("email"),
+    passwordHash: text("password_hash"),
+    appleSub: text("apple_sub"),
+    googleSub: text("google_sub"),
+    avatar: text("avatar"),
+    /** A big portrait for the profile header and Discover. */
+    photo: text("photo"),
+    bio: text("bio").notNull().default(""),
+    city: text("city"),
+    nationality: text("nationality"),
+    job: text("job"),
+    languages: text("languages"),
+    verified: boolean("verified").notNull().default(false),
+    /** Seeded sample people. */
+    demo: boolean("demo").notNull().default(false),
+    /** Seeded people: followers they "already had", added to real follows when shown. */
+    baseFollowers: integer("base_followers").notNull().default(0),
+    /** Spendable balance. */
+    coins: integer("coins").notNull().default(0),
+    /** Earned and not yet cashed out. */
+    stars: integer("stars").notNull().default(0),
+    /** Everything ever earned: the "charm" score. */
+    starsTotal: integer("stars_total").notNull().default(0),
+    /** Coins ever spent on gifts, tickets and houses: the "wealth" score. */
+    coinsSpent: integer("coins_spent").notNull().default(0),
+    /** Strangers must send a gift worth this many coins to start a chat. */
+    giftToMessage: integer("gift_to_message"),
+    /** Finished the profile step after signing up. */
+    profileDone: boolean("profile_done").notNull().default(false),
+    onlineUntil: timestamp("online_until", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("users_handle_key").on(t.handle),
+    uniqueIndex("users_email_key").on(sql`lower(${t.email})`),
+    uniqueIndex("users_apple_key").on(t.appleSub),
+    uniqueIndex("users_google_key").on(t.googleSub),
+  ],
+);
+
+export const follows = pgTable(
+  "follows",
+  {
+    followerId: uuid("follower_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    followeeId: uuid("followee_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.followerId, t.followeeId] }), index("follows_followee_idx").on(t.followeeId)],
+);
+
+export const blocks = pgTable(
+  "blocks",
+  {
+    blockerId: uuid("blocker_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    blockedId: uuid("blocked_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.blockerId, t.blockedId] })],
+);
+
+export const reports = pgTable("reports", {
+  id: id(),
+  reporterId: uuid("reporter_id").references(() => users.id, { onDelete: "set null" }),
+  /** user, live, story, message, house_post, event */
+  subject: text("subject").notNull(),
+  subjectId: text("subject_id").notNull(),
+  reason: text("reason").notNull(),
+  createdAt: createdAt(),
+});
+
+export const houseAccess = pgEnum("house_access", ["free", "private", "paid"]);
+
+export const houses = pgTable("houses", {
+  id: id(),
+  slug: text("slug").notNull().unique(),
+  hostId: uuid("host_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  about: text("about").notNull().default(""),
+  cover: text("cover"),
+  access: houseAccess("access").notNull().default("free"),
+  /** Paid houses: coins for 30 days. */
+  coins: integer("coins"),
+  tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
+  /** Seeded houses show a believable member count before real people join. */
+  baseMembers: integer("base_members").notNull().default(0),
+  createdAt: createdAt(),
+});
+
+export const houseMembers = pgTable(
+  "house_members",
+  {
+    houseId: uuid("house_id").notNull().references(() => houses.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** requested: asked to join a private house. */
+    status: text("status", { enum: ["member", "requested"] }).notNull().default("member"),
+    /** Paid houses: membership runs out. */
+    until: timestamp("until", { withTimezone: true }),
+    lastReadAt: timestamp("last_read_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.houseId, t.userId] }), index("house_members_user_idx").on(t.userId)],
+);
+
+export const housePosts = pgTable(
+  "house_posts",
+  {
+    id: id(),
+    houseId: uuid("house_id").notNull().references(() => houses.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["text", "photo", "poll", "system"] }).notNull(),
+    text: text("text"),
+    image: text("image"),
+    question: text("question"),
+    options: jsonb("options").$type<string[]>(),
+    closesAt: timestamp("closes_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("house_posts_house_idx").on(t.houseId, t.createdAt)],
+);
+
+export const pollVotes = pgTable(
+  "poll_votes",
+  {
+    postId: uuid("post_id").notNull().references(() => housePosts.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    option: integer("option").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.postId, t.userId] })],
+);
+
+export const lives = pgTable(
+  "lives",
+  {
+    id: id(),
+    hostId: uuid("host_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["solo", "group"] }).notNull().default("solo"),
+    title: text("title"),
+    category: text("category").notNull().default("Chat"),
+    /** Group lives: a featured image for the tile. */
+    cover: text("cover"),
+    houseId: uuid("house_id").references(() => houses.id, { onDelete: "set null" }),
+    status: text("status", { enum: ["live", "ended"] }).notNull().default("live"),
+    /** Seeded lives: no camera behind them; they play a sample clip or show a photo, and never end. */
+    demo: boolean("demo").notNull().default(false),
+    demoVideo: text("demo_video"),
+    demoPoster: text("demo_poster"),
+    viewers: integer("viewers").notNull().default(0),
+    peakViewers: integer("peak_viewers").notNull().default(0),
+    /** Stars the host (and guests) earned in this live. */
+    stars: integer("stars").notNull().default(0),
+    newFollowers: integer("new_followers").notNull().default(0),
+    hostSeenAt: timestamp("host_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  (t) => [index("lives_status_idx").on(t.status, t.startedAt), index("lives_host_idx").on(t.hostId)],
+);
+
+/** People on stage in a group live, and those asking to come up. */
+export const liveStage = pgTable(
+  "live_stage",
+  {
+    liveId: uuid("live_id").notNull().references(() => lives.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    status: text("status", { enum: ["requested", "invited", "on"] }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.liveId, t.userId] })],
+);
+
+export const liveMessages = pgTable(
+  "live_messages",
+  {
+    id: id(),
+    liveId: uuid("live_id").notNull().references(() => lives.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["chat", "gift", "join", "system"] }).notNull(),
+    text: text("text").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("live_messages_live_idx").on(t.liveId, t.createdAt)],
+);
+
+/** Every gift sent anywhere: lives, messages. */
+export const giftSends = pgTable(
+  "gift_sends",
+  {
+    id: id(),
+    fromId: uuid("from_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    toId: uuid("to_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    liveId: uuid("live_id").references(() => lives.id, { onDelete: "set null" }),
+    giftId: text("gift_id").notNull(),
+    count: integer("count").notNull().default(1),
+    coins: integer("coins").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("gift_sends_live_idx").on(t.liveId), index("gift_sends_to_idx").on(t.toId, t.createdAt)],
+);
+
+/** Every change to a balance, coins or stars, with what caused it. */
+export const ledger = pgTable(
+  "ledger",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    currency: text("currency", { enum: ["coins", "stars"] }).notNull(),
+    amount: integer("amount").notNull(),
+    /** topup, gift, live_gift, dm_gift, ticket, house, bonus */
+    source: text("source").notNull(),
+    label: text("label").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("ledger_user_idx").on(t.userId, t.createdAt)],
+);
+
+export const events = pgTable("events", {
+  id: id(),
+  hostId: uuid("host_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  title: text("title").notNull(),
+  about: text("about").notNull().default(""),
+  startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+  online: boolean("online").notNull().default(true),
+  place: text("place").notNull().default(""),
+  cover: text("cover"),
+  /** Online events: a ticket in coins. */
+  coins: integer("coins"),
+  /** Offline events: what's paid at the door, as written by the host (₦5,000). */
+  price: text("price"),
+  baseGoing: integer("base_going").notNull().default(0),
+  createdAt: createdAt(),
+});
+
+export const tickets = pgTable(
+  "tickets",
+  {
+    eventId: uuid("event_id").notNull().references(() => events.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    code: text("code").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.eventId, t.userId] }), index("tickets_user_idx").on(t.userId)],
+);
+
+export const stories = pgTable(
+  "stories",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["image", "video"] }).notNull(),
+    media: text("media").notNull(),
+    poster: text("poster"),
+    caption: text("caption"),
+    createdAt: createdAt(),
+    /** Gone from the story rail after this; still a moment on the profile. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull().default(sql`now() + interval '24 hours'`),
+  },
+  (t) => [index("stories_user_idx").on(t.userId, t.createdAt)],
+);
+
+export const storyViews = pgTable(
+  "story_views",
+  {
+    storyId: uuid("story_id").notNull().references(() => stories.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.storyId, t.userId] })],
+);
+
+export const conversations = pgTable(
+  "conversations",
+  {
+    id: id(),
+    /** The two people, the smaller id first. */
+    aId: uuid("a_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    bId: uuid("b_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    startedBy: uuid("started_by").notNull(),
+    /** False while it's a request the other person hasn't accepted. */
+    accepted: boolean("accepted").notNull().default(false),
+    aReadAt: timestamp("a_read_at", { withTimezone: true }),
+    bReadAt: timestamp("b_read_at", { withTimezone: true }),
+    lastAt: timestamp("last_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("conversations_pair_key").on(t.aId, t.bId)],
+);
+
+export const messages = pgTable(
+  "messages",
+  {
+    id: id(),
+    conversationId: uuid("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
+    senderId: uuid("sender_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    text: text("text"),
+    image: text("image"),
+    giftId: text("gift_id"),
+    giftCoins: integer("gift_coins"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("messages_conversation_idx").on(t.conversationId, t.createdAt)],
+);
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["live", "follow", "gift", "event", "game", "house", "visit", "mention", "message"] }).notNull(),
+    text: text("text").notNull(),
+    image: text("image"),
+    /** Where tapping goes: { live } | { user } | { event } | { house } | { chat }. */
+    target: jsonb("target").$type<Record<string, string>>(),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("notifications_user_idx").on(t.userId, t.createdAt)],
+);
+
+export const profileVisits = pgTable(
+  "profile_visits",
+  {
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    visitorId: uuid("visitor_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    via: text("via"),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.visitorId] })],
+);
