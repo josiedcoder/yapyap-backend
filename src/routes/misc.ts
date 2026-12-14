@@ -1,5 +1,6 @@
 import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import { Router } from "express";
+import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { events, houses, lives, notifications, users } from "../db/schema.js";
 import { ago, dayGroup } from "../lib/format.js";
@@ -90,6 +91,20 @@ export function searchRoutes() {
       lives: (await liveViews(liveRows, req.userId)).filter((l) => !hidden.has(l.host.id)),
       events: await eventViews(eventRows, req.userId),
       houses: await houseViews(houseRows, req.userId),
+    });
+  });
+  return router;
+}
+
+/** What the app checks at launch: the oldest version still allowed, and where to update. */
+export function appRoutes() {
+  const router = Router();
+  router.get("/version", (req, res) => {
+    const android = req.query.platform === "android";
+    res.set("Cache-Control", "no-store").json({
+      minVersion: android ? config.MIN_APP_VERSION_ANDROID : config.MIN_APP_VERSION_IOS,
+      storeUrl: android ? config.ANDROID_STORE_URL : config.IOS_STORE_URL,
+      message: config.UPDATE_MESSAGE || null,
     });
   });
   return router;

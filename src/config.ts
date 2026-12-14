@@ -64,6 +64,18 @@ const schema = z.object({
   /** What one Star is worth when cashed out, in naira, after YapYap's share. Shown as an estimate. */
   STAR_VALUE_NGN: z.coerce.number().positive().default(12),
 
+  /**
+   * Force update: app versions below these see a full-screen "Update YapYap" screen they
+   * can't get past. Bump them (e.g. 1.0.1) after the new build is live in the stores.
+   */
+  MIN_APP_VERSION_IOS: z.string().regex(/^\d+(\.\d+)*$/).default("0.0.0"),
+  MIN_APP_VERSION_ANDROID: z.string().regex(/^\d+(\.\d+)*$/).default("0.0.0"),
+  /** Where the Update button goes. Set IOS_STORE_URL once the App Store listing exists. */
+  IOS_STORE_URL: z.url().default("https://apps.apple.com/search?term=yapyap"),
+  ANDROID_STORE_URL: z.url().default("https://play.google.com/store/apps/details?id=com.yapyapapp.app"),
+  /** Optional line on the update screen, e.g. what the new version brings. */
+  UPDATE_MESSAGE: z.string().default(""),
+
   CORS_ORIGINS: list,
   TRUST_PROXY: z.coerce.number().int().min(0).default(1),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(600),
