@@ -1,6 +1,6 @@
 import { createPrivateKey, sign } from "node:crypto";
 import http2 from "node:http2";
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { cert, initializeApp, type App } from "firebase-admin/app";
 import { getMessaging } from "firebase-admin/messaging";
 import { config } from "../config.js";
@@ -155,7 +155,16 @@ export async function sendPush(userIds: string[], message: PushMessage) {
       });
       await Promise.all(
         iphones.map(async (p) => {
-          const r = await apnsSend(p.token, p.sandbox, payload, message.group);
+          let r = await apnsSend(p.token, p.sandbox, payload, message.group);
+          // A token from the other environment (a debug build, say): try there once, and remember it.
+          if (r.reason === "BadDeviceToken") {
+            const other = await apnsSend(p.token, !p.sandbox, payload, message.group);
+            if (other.status === 200) {
+              await db.update(pushTokens).set({ sandbox: !p.sandbox }).where(eq(pushTokens.token, p.token));
+              return;
+            }
+            r = other;
+          }
           if (r.status === 410 || r.reason === "BadDeviceToken" || r.reason === "DeviceTokenNotForTopic") dead.push(p.token);
           else if (r.status !== 200) logger.warn({ status: r.status, reason: r.reason }, "APNs push failed");
         }),
