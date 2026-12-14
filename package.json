@@ -4,7 +4,9 @@
   "private": true,
   "description": "API for YapYap: lives, gifts, stories, events, houses and messages",
   "type": "module",
-  "engines": { "node": ">=22.12" },
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
     "build": "tsc -p tsconfig.build.json",
@@ -25,6 +27,7 @@
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.3",
+    "firebase-admin": "^14.6.0",
     "helmet": "^8.3.0",
     "jose": "^6.2.15",
     "pg": "^8.23.1",

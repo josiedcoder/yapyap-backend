@@ -1,16 +1,17 @@
 import { randomBytes } from "node:crypto";
-import { and, asc, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { events, tickets } from "../db/schema.js";
+import { events, follows, tickets, users } from "../db/schema.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { eventWhen } from "../lib/format.js";
-import { notify } from "../lib/notify.js";
+import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
 import { hiddenSet, peopleByIds } from "../lib/views.js";
 import { announceWallet, earnStars, spendCoins } from "../lib/wallet.js";
+import { logger } from "../logger.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { mediaUrl } from "../storage.js";
 
@@ -124,6 +125,14 @@ export function eventRoutes() {
       })
       .returning();
     const [view] = await eventViews([event!], me);
+    // Followers hear about it.
+    const fans = await db.select({ id: follows.followerId }).from(follows).where(eq(follows.followeeId, me));
+    const [host] = await db.select({ name: users.name }).from(users).where(eq(users.id, me));
+    const when = eventWhen(event!.startsAt).when;
+    await notify(
+      fans.map((f) => ({ userId: f.id, actorId: me, kind: "event" as const, text: `is hosting ${event!.title} · ${when}`, target: { event: event!.id }, image: mediaUrl(cover) })),
+      { title: `📅 ${host?.name ?? "Someone you follow"} is hosting an event`, body: `${event!.title} · ${when}` },
+    );
     res.status(201).json(view);
   });
 
@@ -144,7 +153,14 @@ export function eventRoutes() {
       await tx.insert(tickets).values({ eventId: event.id, userId: me, code });
     });
     if (coinsLeft !== null) announceWallet(me, { coins: coinsLeft });
-    await notify({ userId: event.hostId, actorId: me, kind: "event", text: `is going to ${event.title}`, target: { event: event.id } });
+    const [guest] = await db.select({ name: users.name }).from(users).where(eq(users.id, me));
+    await notify(
+      { userId: event.hostId, actorId: me, kind: "event", text: `is going to ${event.title}`, target: { event: event.id } },
+      {
+        title: event.coins ? "🎟️ You sold a ticket" : "🎟️ New RSVP",
+        body: `${guest?.name ?? "Someone"} is going to ${event.title}${event.coins ? ` · +${event.coins.toLocaleString("en")} Stars` : ""}`,
+      },
+    );
     res.status(201).json({ code });
   });
 
@@ -170,4 +186,35 @@ export async function myTickets(userId: string) {
       return { event, code: r.code, status: new Date(event.startsAt).getTime() < Date.now() - 6 * 3600000 ? "Past" : "Confirmed" };
     })
     .filter(Boolean);
+}
+
+/** An hour before an event, its ticket holders and host get a reminder. Runs every minute. */
+export function startEventReminders() {
+  const timer = setInterval(() => {
+    void (async () => {
+      // Claim the events first, so two servers never remind twice.
+      const due = await db
+        .update(events)
+        .set({ remindedAt: sql`now()` })
+        .where(and(isNull(events.remindedAt), lte(events.startsAt, sql`now() + interval '60 minutes'`), gte(events.startsAt, sql`now() - interval '5 minutes'`)))
+        .returning();
+      for (const event of due) {
+        const minutes = Math.max(1, Math.round((event.startsAt.getTime() - Date.now()) / 60_000));
+        const soon = minutes >= 55 ? "in an hour" : `in ${minutes} min`;
+        const going = await db.select({ id: tickets.userId }).from(tickets).where(eq(tickets.eventId, event.id));
+        await notify(
+          going.map((t) => ({ userId: t.id, actorId: event.hostId, kind: "event" as const, text: `${event.title} starts ${soon}`, target: { event: event.id }, image: mediaUrl(event.cover) })),
+          { title: `⏰ ${event.title} starts ${soon}`, body: event.online ? "Your ticket is ready. Tap to join when it starts." : `See you at ${event.place}. Your ticket is in the app.` },
+        );
+        await pushOnly(event.hostId, {
+          title: `⏰ Your event starts ${soon}`,
+          body: `${event.title} · ${going.length} ${going.length === 1 ? "person is" : "people are"} going`,
+          category: "events",
+          target: { event: event.id },
+        });
+      }
+    })().catch((err) => logger.error({ err }, "event reminders failed"));
+  }, 60_000);
+  timer.unref();
+  return () => clearInterval(timer);
 }

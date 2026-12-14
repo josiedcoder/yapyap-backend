@@ -76,6 +76,19 @@ const schema = z.object({
   /** Optional line on the update screen, e.g. what the new version brings. */
   UPDATE_MESSAGE: z.string().default(""),
 
+  /**
+   * Push, the way Spotip does it: iPhones straight through Apple (APNs, with the team's
+   * .p8 push key), Android through Firebase Cloud Messaging. Either half can be left unset;
+   * its phones then only get the in-app bell.
+   */
+  APNS_KEY_ID: z.string().default(""),
+  APNS_TEAM_ID: z.string().default("PX4HF7G854"),
+  /** The .p8 key, base64-encoded (or pasted as is, newlines and all). */
+  APNS_AUTH_KEY: z.string().default(""),
+  APNS_TOPIC: z.string().default("com.yapyapapp.app"),
+  /** The Firebase service account JSON, base64-encoded or raw. */
+  FIREBASE_SERVICE_ACCOUNT_JSON: z.string().default(""),
+
   CORS_ORIGINS: list,
   TRUST_PROXY: z.coerce.number().int().min(0).default(1),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(600),

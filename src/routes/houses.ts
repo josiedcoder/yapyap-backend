@@ -214,7 +214,7 @@ export function houseRoutes() {
     if (m?.status === "member") return void res.json({ status: "member" });
     if (house.access === "private") {
       await db.insert(houseMembers).values({ houseId: house.id, userId: me, status: "requested" }).onConflictDoNothing();
-      await notify({ userId: house.hostId, actorId: me, kind: "house", text: `asked to join ${house.name}`, target: { house: house.slug } });
+      await notify({ userId: house.hostId, actorId: me, kind: "house", text: `asked to join ${house.name}`, target: { house: house.slug } }, { title: "🏠 Someone wants in" });
       return void res.json({ status: "requested" });
     }
     let coinsLeft: number | null = null;
@@ -230,7 +230,14 @@ export function houseRoutes() {
         .values({ houseId: house.id, userId: me, status: "member", until })
         .onConflictDoUpdate({ target: [houseMembers.houseId, houseMembers.userId], set: { status: "member", until } });
     });
-    if (coinsLeft !== null) announceWallet(me, { coins: coinsLeft });
+    if (coinsLeft !== null) {
+      announceWallet(me, { coins: coinsLeft });
+      const [member] = await db.select({ name: users.name }).from(users).where(eq(users.id, me));
+      await notify(
+        { userId: house.hostId, actorId: me, kind: "house", text: `joined ${house.name}`, target: { house: house.slug } },
+        { title: `💰 New member in ${house.name}`, body: `${member?.name ?? "Someone"} joined · +${(house.coins ?? 0).toLocaleString("en")} Stars` },
+      );
+    }
     res.json({ status: "member" });
   });
 
@@ -247,7 +254,7 @@ export function houseRoutes() {
     const where = and(eq(houseMembers.houseId, house.id), eq(houseMembers.userId, String(req.params.userId)), eq(houseMembers.status, "requested"));
     if (req.params.decision === "accept") {
       await db.update(houseMembers).set({ status: "member" }).where(where);
-      await notify({ userId: String(req.params.userId), actorId: house.hostId, kind: "house", text: `let you into ${house.name}`, target: { house: house.slug } });
+      await notify({ userId: String(req.params.userId), actorId: house.hostId, kind: "house", text: `let you into ${house.name}`, target: { house: house.slug } }, { title: `🏠 You're in ${house.name}` });
     } else {
       await db.delete(houseMembers).where(where);
     }

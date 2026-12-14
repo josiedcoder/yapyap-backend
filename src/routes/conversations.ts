@@ -6,7 +6,7 @@ import { blocks, conversations, follows, messages, users } from "../db/schema.js
 import { HttpError, notFound } from "../lib/errors.js";
 import { ago, clockTime } from "../lib/format.js";
 import { giftById } from "../lib/gifts.js";
-import { notify } from "../lib/notify.js";
+import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
 import { peopleByIds } from "../lib/views.js";
@@ -225,7 +225,27 @@ export function conversationRoutes() {
     if (result.coins !== null) announceWallet(me, { coins: result.coins });
     if (result.stars !== null) announceWallet(otherId, { stars: result.stars });
     publish(rooms.user(otherId), "message", { conversationId: c.id, message: dmView(result.m, otherId) });
-    if (gift) await notify({ userId: otherId, actorId: me, kind: "gift", text: `sent you a ${gift.name} in messages`, target: { chat: c.id } });
+    const who = sender?.name ?? "Someone";
+    if (gift) {
+      await notify(
+        { userId: otherId, actorId: me, kind: "gift", text: `sent you a ${gift.name} in messages`, target: { chat: c.id } },
+        {
+          title: `🎁 ${who} sent you a ${gift.name}`,
+          body: `+${gift.coins.toLocaleString("en")} Stars${body.text ? ` · “${body.text.slice(0, 80)}”` : ""}`,
+          category: "gifts",
+          group: `chat-${c.id}`,
+        },
+      );
+    } else {
+      const request = !c.accepted && c.startedBy === me;
+      await pushOnly(otherId, {
+        title: request ? `💬 ${who} wants to chat` : who,
+        body: body.text ? body.text.slice(0, 180) : "📷 Sent a photo",
+        category: "messages",
+        target: { chat: c.id },
+        group: `chat-${c.id}`,
+      });
+    }
     res.status(201).json(dmView(result.m, me));
   });
 

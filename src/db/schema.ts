@@ -55,6 +55,8 @@ export const users = pgTable(
     /** Finished the profile step after signing up. */
     profileDone: boolean("profile_done").notNull().default(false),
     onlineUntil: timestamp("online_until", { withTimezone: true }),
+    /** Push categories this person turned off (lives, messages, gifts…). The bell still gets them. */
+    pushMuted: text("push_muted").array().notNull().default(sql`'{}'::text[]`),
     createdAt: createdAt(),
   },
   (t) => [
@@ -255,6 +257,8 @@ export const events = pgTable("events", {
   /** Offline events: what's paid at the door, as written by the host (₦5,000). */
   price: text("price"),
   baseGoing: integer("base_going").notNull().default(0),
+  /** When ticket holders were told it's about to start. */
+  remindedAt: timestamp("reminded_at", { withTimezone: true }),
   createdAt: createdAt(),
 });
 
@@ -343,6 +347,23 @@ export const notifications = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("notifications_user_idx").on(t.userId, t.createdAt)],
+);
+
+/**
+ * Phones that get pushes: an APNs device token (iPhone, sent straight to Apple) or an FCM
+ * token (Android). One row per phone; signing in on a phone moves its token to that account.
+ */
+export const pushTokens = pgTable(
+  "push_tokens",
+  {
+    token: text("token").primaryKey(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    platform: text("platform", { enum: ["ios", "android"] }).notNull(),
+    /** iPhone development builds get their pushes from Apple's sandbox. */
+    sandbox: boolean("sandbox").notNull().default(false),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("push_tokens_user_idx").on(t.userId)],
 );
 
 export const profileVisits = pgTable(

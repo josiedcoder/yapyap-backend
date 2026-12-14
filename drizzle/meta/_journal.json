@@ -15,6 +15,13 @@
       "when": 1797188196201,
       "tag": "0001_base_followers",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797240528688,
+      "tag": "0002_push",
+      "breakpoints": true
     }
   ]
 }

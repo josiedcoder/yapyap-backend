@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { blocks, events, follows, houseMembers, houses, lives, profileVisits, reports, stories, users } from "../db/schema.js";
+import { blocks, events, follows, houseMembers, houses, lives, profileVisits, pushTokens, reports, stories, users } from "../db/schema.js";
 import { eventViews } from "./events.js";
 import { houseViews } from "./houses.js";
 import { HttpError, notFound } from "../lib/errors.js";
@@ -10,6 +10,7 @@ import { compact } from "../lib/format.js";
 import { claimUpload } from "../lib/uploads.js";
 import { meView } from "../lib/me.js";
 import { notify } from "../lib/notify.js";
+import { PUSH_CATEGORIES } from "../lib/push.js";
 import { handleSchema } from "../lib/params.js";
 import { followingSet, peopleByIds, type Person } from "../lib/views.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
@@ -83,6 +84,45 @@ export function meRoutes() {
   router.delete("/", async (req, res) => {
     await db.delete(users).where(eq(users.id, currentUserId(req)));
     res.status(204).end();
+  });
+
+  /** This phone's push token. A phone belongs to whoever signed in on it last. */
+  router.put("/push-token", async (req, res) => {
+    const me = currentUserId(req);
+    const body = z
+      .object({ token: z.string().trim().min(20).max(4096), platform: z.enum(["ios", "android"]), sandbox: z.boolean().default(false) })
+      .parse(req.body);
+    await db
+      .insert(pushTokens)
+      .values({ token: body.token, userId: me, platform: body.platform, sandbox: body.sandbox })
+      .onConflictDoUpdate({ target: pushTokens.token, set: { userId: me, platform: body.platform, sandbox: body.sandbox, updatedAt: sql`now()` } });
+    res.json({ registered: true });
+  });
+
+  /** Signing out (or turning pushes off) stops this phone getting this account's pushes. */
+  router.delete("/push-token", async (req, res) => {
+    const { token } = z.object({ token: z.string().min(1) }).parse(req.body ?? {});
+    await db.delete(pushTokens).where(and(eq(pushTokens.token, token), eq(pushTokens.userId, currentUserId(req))));
+    res.status(204).end();
+  });
+
+  /** Which kinds of push this account gets. The bell in the app always gets everything. */
+  router.get("/notification-settings", async (req, res) => {
+    const [row] = await db.select({ muted: users.pushMuted }).from(users).where(eq(users.id, currentUserId(req)));
+    res.json({ settings: Object.fromEntries(PUSH_CATEGORIES.map((c) => [c, !row?.muted.includes(c)])) });
+  });
+
+  router.patch("/notification-settings", async (req, res) => {
+    const me = currentUserId(req);
+    const changes = z.partialRecord(z.enum(PUSH_CATEGORIES), z.boolean()).parse(req.body);
+    const [row] = await db.select({ muted: users.pushMuted }).from(users).where(eq(users.id, me));
+    const muted = new Set(row?.muted ?? []);
+    for (const [category, on] of Object.entries(changes)) {
+      if (on) muted.delete(category);
+      else muted.add(category);
+    }
+    await db.update(users).set({ pushMuted: [...muted] }).where(eq(users.id, me));
+    res.json({ settings: Object.fromEntries(PUSH_CATEGORIES.map((c) => [c, !muted.has(c)])) });
   });
 
   router.get("/blocked", async (req, res) => {
@@ -221,7 +261,7 @@ export function userRoutes() {
         .set({ newFollowers: sql`${lives.newFollowers} + 1` })
         .where(and(eq(lives.hostId, user.id), eq(lives.status, "live")));
       const [actor] = await db.select({ name: users.name }).from(users).where(eq(users.id, me));
-      await notify({ userId: user.id, actorId: me, kind: "follow", text: "started following you", target: { user: me } });
+      await notify({ userId: user.id, actorId: me, kind: "follow", text: "started following you", target: { user: me } }, { title: "👋 New follower" });
       void actor;
     }
     res.json({ isFollowing: true });

@@ -4,12 +4,12 @@ import { Router } from "express";
 import { z } from "zod";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
-import { follows, giftSends, houses, liveMessages, liveStage, lives, users } from "../db/schema.js";
+import { follows, giftSends, houseMembers, houses, liveMessages, liveStage, lives, users } from "../db/schema.js";
 import { callsService } from "../lib/calls-service.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { compact } from "../lib/format.js";
 import { giftById } from "../lib/gifts.js";
-import { notify } from "../lib/notify.js";
+import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
 import { followingSet, hiddenSet, peopleByIds, type Person } from "../lib/views.js";
@@ -249,11 +249,13 @@ export function liveRoutes() {
     const mine = await db.select({ id: lives.id }).from(lives).where(and(eq(lives.hostId, me), eq(lives.status, "live")));
     for (const other of mine) await endLive(other.id);
     let houseId: string | null = null;
+    let houseName: string | null = null;
     if (body.house) {
       const [house] = await db.select().from(houses).where(sql`${houses.slug} = ${body.house} or ${houses.id}::text = ${body.house}`);
       if (!house) throw notFound("house");
       if (house.hostId !== me) throw new HttpError(403, "not_host", "Only the house's host can go live in it");
       houseId = house.id;
+      houseName = house.name;
     }
     const cover = await claimUpload(me, body.cover, ["live"]);
     const [live] = await db
@@ -262,16 +264,27 @@ export function liveRoutes() {
       .returning();
     await callsService.openRoom(live!.id, ROOM);
     const media = await callsService.joinToken(live!.id, me, await hostName(me), { canPublish: true });
-    // Followers hear about it.
+    // Followers hear about it, and a house's members when it's a house live.
     const fans = await db.select({ id: follows.followerId }).from(follows).where(eq(follows.followeeId, me));
+    const members = houseId
+      ? await db.select({ id: houseMembers.userId }).from(houseMembers).where(and(eq(houseMembers.houseId, houseId), eq(houseMembers.status, "member")))
+      : [];
+    const name = await hostName(me);
+    const [host] = await db.select({ photo: users.photo, avatar: users.avatar }).from(users).where(eq(users.id, me));
     await notify(
-      fans.map((f) => ({
-        userId: f.id,
+      [...new Set([...fans, ...members].map((f) => f.id))].map((id) => ({
+        userId: id,
         actorId: me,
         kind: "live" as const,
-        text: `is live${body.title ? `: ${body.title}` : ""}`,
+        text: houseName ? `is live in ${houseName}${body.title ? `: ${body.title}` : ""}` : `is live${body.title ? `: ${body.title}` : ""}`,
         target: { live: live!.id },
       })),
+      {
+        title: `🔴 ${name} is live${houseName ? ` in ${houseName}` : ""}`,
+        body: body.title ? `${body.title} · Tap to join` : "Come say hi before it ends",
+        image: mediaUrl(cover ?? host?.photo ?? host?.avatar),
+        group: `live-${live!.id}`,
+      },
     );
     const [view] = await liveViews([live!], me);
     res.status(201).json({ live: view, media });
@@ -380,7 +393,8 @@ export function liveRoutes() {
     announceWallet(me, { coins: result.left });
     if (result.earned) announceWallet(toId, { stars: result.earned.stars });
     if (coins >= 50) {
-      await notify({ userId: toId, actorId: me, kind: "gift", text: `sent you ${body.count > 1 ? `${body.count} ${gift.name}s` : `a ${gift.name}`} in your live`, target: { user: me } });
+      // Bell only: they're in the live and see the gift land; a banner would cover it.
+      await notify({ userId: toId, actorId: me, kind: "gift", text: `sent you ${body.count > 1 ? `${body.count} ${gift.name}s` : `a ${gift.name}`} in your live`, target: { user: me } }, false);
     }
     res.status(201).json({ coins: result.left, liveStars: result.liveStars });
   });
@@ -423,7 +437,11 @@ export function liveRoutes() {
     } else {
       status = seat.status === "on" ? "on" : "invited";
     }
-    publish(rooms.user(userId), status === "on" ? "stage:accepted" : "stage:invited", { liveId: live.id, host: await hostName(live.hostId) });
+    const host = await hostName(live.hostId);
+    publish(rooms.user(userId), status === "on" ? "stage:accepted" : "stage:invited", { liveId: live.id, host });
+    if (status === "invited") {
+      await pushOnly(userId, { title: `🎤 ${host} invited you on stage`, body: "Tap to join the live and go on stage", category: "lives", target: { live: live.id } });
+    }
     await announceStage(live.id);
     res.json({ status });
   });

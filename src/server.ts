@@ -4,6 +4,7 @@ import { config } from "./config.js";
 import { db, pool } from "./db/client.js";
 import { runMigrations } from "./db/migrate.js";
 import { startDemo } from "./lib/demo.js";
+import { startEventReminders } from "./routes/events.js";
 import { startLiveSweep } from "./routes/lives.js";
 import { logger } from "./logger.js";
 import { attachRealtime } from "./realtime/server.js";
@@ -24,6 +25,7 @@ const server = createApp().listen(config.PORT, (err) => {
 });
 const realtime = await attachRealtime(server);
 const stopSweep = startLiveSweep();
+const stopReminders = startEventReminders();
 const stopDemo = startDemo(realtime.io as never);
 
 let stopping = false;
@@ -36,6 +38,7 @@ async function shutdown(signal: string) {
   timer.unref();
   server.closeIdleConnections();
   stopSweep();
+  stopReminders();
   stopDemo();
   // Closing the socket server disconnects everyone and closes the HTTP server too.
   await realtime.close();
