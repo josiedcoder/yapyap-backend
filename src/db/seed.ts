@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { config } from "../config.js";
 import { db, pool } from "./client.js";
 import {
@@ -103,6 +103,40 @@ const people: Record<string, Seed> = {
 const languagesFor = (n: string) =>
   n === "Nigerian" ? "English, Pidgin, Yoruba" : n === "Ghanaian" ? "English, Twi" : n === "Kenyan" || n === "Tanzanian" ? "English, Swahili" : "English";
 
+/** The area each sample person is in, by handle. */
+const towns: Record<string, string> = {
+  ama: "East Legon", tunde: "Surulere", lerato: "Soweto", bisi: "Yaba", tolu: "Lekki", adaeze: "Independence Layout",
+  zainab: "Wuse", wanjiru: "Westlands", thandi: "Sandton", fatou: "Plateau", amara: "Osu", efua: "Adum",
+  ngozi: "GRA", aisha: "Nassarawa", yemi: "Ikeja", imani: "Masaki", grace: "Kololo", abena: "Labone",
+  halima: "Kimihurura", sade: "Victoria Island", naledi: "Sea Point", mariam: "Bole", titi: "Bodija", kofi: "Madina",
+  chidi: "Festac", kwame: "Cantonments", emeka: "New Owerri", segun: "Ikoyi", jabari: "Kilimani", olu: "Oke-Ilewo",
+  kojo: "Abura", "nkechi.vibes": "Lekki",
+};
+
+/** Which country each sample city is in. */
+const countryOf: Record<string, string> = {
+  Lagos: "NG", Abuja: "NG", Enugu: "NG", "Port Harcourt": "NG", Kano: "NG", Ibadan: "NG", Owerri: "NG", Abeokuta: "NG",
+  Accra: "GH", Kumasi: "GH", "Cape Coast": "GH",
+  Johannesburg: "ZA", "Cape Town": "ZA",
+  Nairobi: "KE",
+  Dakar: "SN",
+  "Dar es Salaam": "TZ",
+  Kampala: "UG",
+  Kigali: "RW",
+  "Addis Ababa": "ET",
+};
+
+/** Towns and countries for sample people seeded before those existed. Leaves anything already set. */
+async function fillPlaces() {
+  const sample = or(eq(users.demo, true), eq(users.email, "tester@yapyap.test"));
+  for (const [handle, town] of Object.entries(towns)) {
+    await db.update(users).set({ town }).where(and(eq(users.handle, handle), isNull(users.town), sample));
+  }
+  for (const [city, country] of Object.entries(countryOf)) {
+    await db.update(users).set({ country }).where(and(eq(users.city, city), isNull(users.country), sample));
+  }
+}
+
 async function wipe() {
   await db.execute(sql`truncate users, houses, lives, events, stories, conversations, notifications, reports, ledger, gift_sends cascade`);
 }
@@ -111,6 +145,7 @@ async function main() {
   if (reset) await wipe();
   const [already] = await db.select({ id: users.id }).from(users).where(eq(users.handle, "ama"));
   if (already) {
+    await fillPlaces();
     console.log("Sample data is already there (use --reset to start over).");
     return;
   }
@@ -128,6 +163,9 @@ async function main() {
         photo: p.photo ?? photo(key),
         bio: p.bio ?? `${p.job} from ${p.city}. Say hi in my lives.`,
         city: p.city,
+        country: countryOf[p.city] ?? null,
+        town: towns[key] ?? null,
+        discoverable: true,
         nationality: p.nationality,
         job: p.job,
         languages: languagesFor(p.nationality),
@@ -159,6 +197,9 @@ async function main() {
       photo: photo("nkechi"),
       bio: "Content creator from Lagos. Lives on Tuesdays and Fridays.",
       city: "Lagos",
+      country: "NG",
+      town: towns["nkechi.vibes"],
+      discoverable: true,
       nationality: "Nigerian",
       job: "Content creator",
       languages: "English, Pidgin, Igbo",

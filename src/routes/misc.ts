@@ -76,7 +76,7 @@ export function searchRoutes() {
     const like = `%${q.replace(/^[@#]/, "").replace(/[%_]/g, "")}%`;
     const hidden = await hiddenSet(req.userId);
     const [userRows, liveRows, eventRows, houseRows] = await Promise.all([
-      db.select({ id: users.id }).from(users).where(or(ilike(users.name, like), ilike(users.handle, like), ilike(users.job, like), ilike(users.city, like))).limit(20),
+      db.select({ id: users.id }).from(users).where(or(ilike(users.name, like), ilike(users.handle, like), and(users.discoverable, or(ilike(users.job, like), ilike(users.city, like), ilike(users.town, like))))).limit(20),
       db
         .select()
         .from(lives)

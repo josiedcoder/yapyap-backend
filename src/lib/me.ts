@@ -18,6 +18,9 @@ export async function meView(userId: string) {
   const u = row.user;
   return {
     ...toPerson(u, row.followers),
+    // Your own town, even while you're hidden from others.
+    town: u.town,
+    discoverable: u.discoverable,
     email: u.email,
     bio: u.bio,
     languages: u.languages,

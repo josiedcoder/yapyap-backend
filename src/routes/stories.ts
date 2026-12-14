@@ -1,13 +1,13 @@
-import { and, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, ne, notInArray, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { follows, stories, storyViews, users } from "../db/schema.js";
+import { stories, storyViews, users } from "../db/schema.js";
 import { notFound } from "../lib/errors.js";
 import { ago } from "../lib/format.js";
-import { parseId } from "../lib/params.js";
+import { countryCode, parseId } from "../lib/params.js";
 import { claimUpload, isVideoKey } from "../lib/uploads.js";
-import { followingSet, hiddenSet, peopleByIds, type Person } from "../lib/views.js";
+import { followerCount, followingSet, hiddenSet, peopleByIds } from "../lib/views.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { mediaUrl } from "../storage.js";
 import { findUser } from "./users.js";
@@ -24,13 +24,6 @@ function frameOf(s: StoryRow) {
   };
 }
 
-/** A stable tile height for the Discover masonry, from the id. */
-function heightOf(id: string) {
-  let h = 0;
-  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return 200 + (h % 10) * 10;
-}
-
 /** People with stories up now: unseen first, people you follow before others. */
 async function storyRail(viewer?: string) {
   const active = await db
@@ -43,6 +36,10 @@ async function storyRail(viewer?: string) {
   const hidden = await hiddenSet(viewer);
   const people = await peopleByIds(active.map((a) => a.userId));
   const following = await followingSet(viewer, active.map((a) => a.userId));
+  // People hidden from Discover still share stories with their followers.
+  const findable = new Set(
+    active.length ? (await db.select({ id: users.id }).from(users).where(and(users.discoverable, inArray(users.id, active.map((a) => a.userId))))).map((r) => r.id) : [],
+  );
   const seenIds = viewer
     ? new Set(
         (
@@ -54,7 +51,7 @@ async function storyRail(viewer?: string) {
       )
     : new Set<string>();
   return active
-    .filter((a) => people.has(a.userId) && !hidden.has(a.userId))
+    .filter((a) => people.has(a.userId) && !hidden.has(a.userId) && (findable.has(a.userId) || following.has(a.userId) || a.userId === viewer))
     .map((a) => ({
       id: a.userId,
       person: people.get(a.userId)!,
@@ -124,82 +121,94 @@ export function storyRoutes() {
   return router;
 }
 
+const PEOPLE_PAGE = 30;
+
 export function discoverRoutes() {
   const router = Router();
 
+  const placeOf = async (viewer?: string) => {
+    const [me] = viewer ? await db.select({ city: users.city, town: users.town }).from(users).where(eq(users.id, viewer)) : [];
+    return { city: me?.city || null, town: me?.town || null };
+  };
+
+  /** The stories row, and people in your city for "People near you". */
   router.get("/", async (req, res) => {
     const viewer = req.userId;
-    const hidden = await hiddenSet(viewer);
-    const rail = await storyRail(viewer);
-    const recent = await db
-      .select()
-      .from(stories)
-      .where(gt(stories.createdAt, sql`now() - interval '14 days'`))
-      .orderBy(desc(stories.createdAt))
+    const [rail, hidden, following, place] = await Promise.all([storyRail(viewer), hiddenSet(viewer), followingSet(viewer), placeOf(viewer)]);
+    const city = place.city ?? "Lagos";
+    const rows = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(users.discoverable, sql`lower(${users.city}) = lower(${city})`, viewer ? ne(users.id, viewer) : undefined))
+      .orderBy(desc(sql`coalesce(lower(${users.town}) = lower(${place.town}::text), false)`), desc(followerCount), users.id)
       .limit(40);
-    const following = await followingSet(viewer);
-    const [me] = viewer ? await db.select({ city: users.city }).from(users).where(eq(users.id, viewer)) : [];
-    const city = me?.city || "Lagos";
-    // People to follow: not followed yet, most followed first.
-    const suggestions = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(viewer ? ne(users.id, viewer) : undefined)
-      .orderBy(desc(sql`(${users.baseFollowers} + (select count(*) from ${follows} where ${follows.followeeId} = ${users.id}))`))
-      .limit(30);
-    const suggested = suggestions.map((s) => s.id).filter((id) => !following.has(id) && !hidden.has(id));
-    const nearbyRows = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(and(sql`lower(${users.city}) = lower(${city})`, viewer ? ne(users.id, viewer) : undefined))
-      .limit(20);
-    const people = await peopleByIds([...recent.map((s) => s.userId), ...suggested, ...nearbyRows.map((n) => n.id)]);
-    // Who among the people you follow also follows each suggestion.
-    const followedBy = new Map<string, string>();
-    if (viewer && following.size && suggested.length) {
-      const rows = await db
-        .select({ followee: follows.followeeId, follower: follows.followerId })
-        .from(follows)
-        .where(and(inArray(follows.followeeId, suggested), inArray(follows.followerId, [...following])));
-      const names = await peopleByIds(rows.map((r) => r.follower));
-      for (const id of suggested) {
-        const mutual = rows.filter((r) => r.followee === id).map((r) => names.get(r.follower)?.name).filter(Boolean);
-        if (mutual.length) followedBy.set(id, `Followed by ${mutual[0]}${mutual.length > 1 ? ` and ${mutual.length - 1} other${mutual.length > 2 ? "s" : ""}` : ""}`);
-      }
-    }
-    type Item =
-      | { kind: "story"; id: string; storyId: string; title: string; by: Person; image: string | null; video: string | null; height: number; isNew: boolean }
-      | { kind: "profile"; id: string; person: Person; followedBy: string };
-    const items: Item[] = [];
-    const storyItems = recent.filter((s) => people.has(s.userId) && !hidden.has(s.userId));
-    const profileItems = suggested.filter((id) => people.has(id)).slice(0, 8);
-    let p = 0;
-    storyItems.forEach((s, i) => {
-      const f = frameOf(s);
-      items.push({
-        kind: "story",
-        id: s.id,
-        storyId: s.userId,
-        title: s.caption ?? people.get(s.userId)!.name,
-        by: people.get(s.userId)!,
-        image: f.image,
-        video: f.video,
-        height: heightOf(s.id),
-        isNew: s.createdAt.getTime() > Date.now() - 6 * 3600000,
-      });
-      if (i % 3 === 2 && p < profileItems.length) {
-        const id = profileItems[p++]!;
-        const person = people.get(id)!;
-        items.push({ kind: "profile", id: `p-${id}`, person, followedBy: followedBy.get(id) ?? `${person.followers} followers${person.city ? ` · ${person.city}` : ""}` });
-      }
-    });
+    const people = await peopleByIds(rows.map((n) => n.id));
     res.json({
       stories: rail,
-      forYou: items,
-      nearby: nearbyRows
+      nearby: rows
         .filter((n) => people.has(n.id) && !hidden.has(n.id))
-        .map((n) => ({ person: people.get(n.id)!, distance: `In ${people.get(n.id)!.city ?? city}`, isFollowing: following.has(n.id) })),
+        .map((n) => ({ person: people.get(n.id)!, distance: `In ${people.get(n.id)!.town ?? city}`, isFollowing: following.has(n.id) })),
       city,
+    });
+  });
+
+  /** Countries and cities with someone to find, busiest first, for the Discover filter. */
+  router.get("/places", async (req, res) => {
+    const viewer = req.userId;
+    const hidden = await hiddenSet(viewer);
+    const rows = await db
+      .select({ country: sql<string>`${users.country}`, city: sql<string | null>`mode() within group (order by ${users.city})`, people: sql<number>`count(*)::int` })
+      .from(users)
+      .where(and(users.discoverable, isNotNull(users.country), viewer ? ne(users.id, viewer) : undefined, hidden.size ? notInArray(users.id, [...hidden]) : undefined))
+      .groupBy(users.country, sql`lower(${users.city})`)
+      .orderBy(desc(sql`count(*)`), sql`lower(${users.city})`);
+    const countries = new Map<string, { code: string; people: number; cities: { name: string; people: number }[] }>();
+    for (const r of rows) {
+      const c = countries.get(r.country) ?? { code: r.country, people: 0, cities: [] };
+      c.people += r.people;
+      if (r.city) c.cities.push({ name: r.city, people: r.people });
+      countries.set(r.country, c);
+    }
+    res.json({ countries: [...countries.values()].sort((a, b) => b.people - a.people || a.code.localeCompare(b.code)) });
+  });
+
+  /** Everyone who lets themselves be found: your town first, then your city, then the most followed. */
+  router.get("/people", async (req, res) => {
+    const viewer = req.userId;
+    const { offset, country, city } = z
+      .object({
+        offset: z.coerce.number().int().min(0).max(100_000).default(0),
+        country: countryCode.optional(),
+        city: z.string().trim().min(1).max(60).optional(),
+      })
+      .parse(req.query);
+    const [hidden, place] = await Promise.all([hiddenSet(viewer), placeOf(viewer)]);
+    const rows = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(
+        and(
+          users.discoverable,
+          viewer ? ne(users.id, viewer) : undefined,
+          hidden.size ? notInArray(users.id, [...hidden]) : undefined,
+          country ? eq(users.country, country) : undefined,
+          city ? sql`lower(${users.city}) = lower(${city})` : undefined,
+        ),
+      )
+      .orderBy(
+        desc(sql`coalesce(lower(${users.town}) = lower(${place.town}::text) and lower(${users.city}) = lower(${place.city}::text), false)`),
+        desc(sql`coalesce(lower(${users.city}) = lower(${place.city}::text), false)`),
+        desc(sql`(${users.photo} is not null or ${users.avatar} is not null)`),
+        desc(followerCount),
+        users.id,
+      )
+      .limit(PEOPLE_PAGE + 1)
+      .offset(offset);
+    const ids = rows.slice(0, PEOPLE_PAGE).map((r) => r.id);
+    const [people, following] = await Promise.all([peopleByIds(ids), followingSet(viewer, ids)]);
+    res.json({
+      people: ids.filter((id) => people.has(id)).map((id) => ({ person: people.get(id)!, isFollowing: following.has(id) })),
+      next: rows.length > PEOPLE_PAGE ? offset + PEOPLE_PAGE : null,
     });
   });
 

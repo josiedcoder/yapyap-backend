@@ -54,3 +54,6 @@ export const pageQuery = z.object({
 export function nextBefore(items: { createdAt: Date }[], limit: number) {
   return items.length === limit ? items.at(-1)!.createdAt.toISOString() : null;
 }
+
+/** A two-letter country code, e.g. NG. */
+export const countryCode = z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, "Pick a country from the list");

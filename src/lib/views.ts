@@ -16,6 +16,9 @@ export type Person = {
   photo: string | null;
   verified: boolean;
   city: string | null;
+  country: string | null;
+  /** The area they're in, e.g. Wuse. Null for people hidden from Discover. */
+  town: string | null;
   job: string | null;
   nationality: string | null;
   followers: string;
@@ -43,6 +46,8 @@ export function toPerson(row: UserRow, followers = 0): Person {
     photo: mediaUrl(row.photo ?? row.avatar),
     verified: row.verified,
     city: row.city,
+    country: row.country,
+    town: row.discoverable ? row.town : null,
     job: row.job,
     nationality: row.nationality,
     followers: compact(followers),

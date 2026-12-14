@@ -34,6 +34,12 @@ export const users = pgTable(
     photo: text("photo"),
     bio: text("bio").notNull().default(""),
     city: text("city"),
+    /** Where they live, as a two-letter code (NG, GH…). Not the same as nationality. */
+    country: text("country"),
+    /** The part of the city they're in, e.g. Wuse. Only the name is kept, never coordinates. */
+    town: text("town"),
+    /** Shown to others on Discover. New accounts choose while setting up; off until then. */
+    discoverable: boolean("discoverable").notNull().default(false),
     nationality: text("nationality"),
     job: text("job"),
     languages: text("languages"),

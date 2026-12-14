@@ -11,7 +11,7 @@ import { claimUpload } from "../lib/uploads.js";
 import { meView } from "../lib/me.js";
 import { notify } from "../lib/notify.js";
 import { PUSH_CATEGORIES } from "../lib/push.js";
-import { handleSchema } from "../lib/params.js";
+import { countryCode, handleSchema } from "../lib/params.js";
 import { followingSet, peopleByIds, type Person } from "../lib/views.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { mediaUrl } from "../storage.js";
@@ -54,6 +54,9 @@ export function meRoutes() {
         handle: handleSchema.optional(),
         bio: z.string().trim().max(300).optional(),
         city: z.string().trim().max(60).nullish(),
+        country: countryCode.nullish(),
+        town: z.string().trim().max(60).nullish(),
+        discoverable: z.boolean().optional(),
         nationality: z.string().trim().max(60).nullish(),
         job: z.string().trim().max(60).nullish(),
         languages: z.string().trim().max(120).nullish(),
