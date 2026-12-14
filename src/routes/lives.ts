@@ -270,7 +270,6 @@ export function liveRoutes() {
       ? await db.select({ id: houseMembers.userId }).from(houseMembers).where(and(eq(houseMembers.houseId, houseId), eq(houseMembers.status, "member")))
       : [];
     const name = await hostName(me);
-    const [host] = await db.select({ photo: users.photo, avatar: users.avatar }).from(users).where(eq(users.id, me));
     await notify(
       [...new Set([...fans, ...members].map((f) => f.id))].map((id) => ({
         userId: id,
@@ -282,7 +281,7 @@ export function liveRoutes() {
       {
         title: `🔴 ${name} is live${houseName ? ` in ${houseName}` : ""}`,
         body: body.title ? `${body.title} · Tap to join` : "Come say hi before it ends",
-        image: mediaUrl(cover ?? host?.photo ?? host?.avatar),
+        image: mediaUrl(cover),
         group: `live-${live!.id}`,
       },
     );
@@ -440,7 +439,7 @@ export function liveRoutes() {
     const host = await hostName(live.hostId);
     publish(rooms.user(userId), status === "on" ? "stage:accepted" : "stage:invited", { liveId: live.id, host });
     if (status === "invited") {
-      await pushOnly(userId, { title: `🎤 ${host} invited you on stage`, body: "Tap to join the live and go on stage", category: "lives", target: { live: live.id } });
+      await pushOnly(userId, { title: `🎤 ${host} invited you on stage`, body: "Tap to join the live and go on stage", category: "lives", from: live.hostId, target: { live: live.id } });
     }
     await announceStage(live.id);
     res.json({ status });

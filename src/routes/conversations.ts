@@ -241,6 +241,7 @@ export function conversationRoutes() {
       await pushOnly(otherId, {
         title: request ? `💬 ${who} wants to chat` : who,
         body: body.text ? body.text.slice(0, 180) : "📷 Sent a photo",
+        from: me,
         category: "messages",
         target: { chat: c.id },
         group: `chat-${c.id}`,

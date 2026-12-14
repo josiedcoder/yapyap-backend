@@ -53,6 +53,7 @@ export async function notify(notice: Notice | Notice[], push?: PushText | false)
       body: push?.body ?? (name ? `${name} ${first.text}` : first.text),
       category: push?.category ?? CATEGORY[first.kind],
       target: push?.target ?? (first.target as Record<string, string> | null | undefined) ?? null,
+      from: push?.from ?? first.actorId,
       image: push?.image ?? first.image ?? null,
       group: push?.group,
     },

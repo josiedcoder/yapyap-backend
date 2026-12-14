@@ -7,6 +7,7 @@ import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { pushTokens, users } from "../db/schema.js";
 import { logger } from "../logger.js";
+import { mediaUrl } from "../storage.js";
 
 // Phone notifications, delivered the way Spotip does it: iPhones straight through Apple
 // (APNs, signed with the team's .p8 push key), Android through Firebase Cloud Messaging.
@@ -32,7 +33,9 @@ export type PushMessage = {
   category: PushCategory;
   /** Where tapping goes, as the bell uses it: { live } | { user } | { chat } | { event } | { house }. */
   target?: Record<string, string> | null;
-  /** A big picture (a live's cover). Must be a public https link. */
+  /** Who it's about: their profile photo goes on the notification. */
+  from?: string | null;
+  /** A big picture (a live's or event's cover). Must be a public https link. */
   image?: string | null;
   /** Notifications with the same group replace each other on Android and stack together on iPhone (one chat). */
   group?: string;
@@ -124,6 +127,15 @@ export function pushConfigured() {
 
 // ---------- Sending ----------
 
+/** Phones fetch pictures themselves, so only public https links are any use. */
+const publicLink = (url: string | null | undefined) => (url?.startsWith("https://") ? url : undefined);
+
+async function photoOf(userId: string | null | undefined) {
+  if (!userId) return undefined;
+  const [row] = await db.select({ avatar: users.avatar, photo: users.photo }).from(users).where(eq(users.id, userId));
+  return publicLink(mediaUrl(row?.avatar ?? row?.photo));
+}
+
 /** Sends one notification to every phone of these people, minus those who muted its category. Never throws. */
 export async function sendPush(userIds: string[], message: PushMessage) {
   try {
@@ -140,6 +152,8 @@ export async function sendPush(userIds: string[], message: PushMessage) {
       ...(message.target && { to: JSON.stringify(message.target) }),
     };
     const dead: string[] = [];
+    const avatar = await photoOf(message.from);
+    const image = publicLink(message.image);
 
     const iphones = apnsKey ? phones.filter((p) => p.platform === "ios") : [];
     if (iphones.length) {
@@ -148,7 +162,11 @@ export async function sendPush(userIds: string[], message: PushMessage) {
           alert: { title: message.title, body: message.body },
           sound: "default",
           ...(message.group && { "thread-id": message.group }),
+          // Wakes the app's notification service (mobile/targets/notification-service), which adds the pictures.
+          ...((avatar || image) && { "mutable-content": 1 }),
         },
+        ...(avatar && { avatar, from: message.from }),
+        ...(image && { image }),
         // expo-notifications on iOS reads the notification's data from "body" (Spotip's note).
         body: data,
         ...data,
@@ -174,10 +192,11 @@ export async function sendPush(userIds: string[], message: PushMessage) {
     const app = firebaseApp();
     const androids = app ? phones.filter((p) => p.platform === "android") : [];
     if (androids.length && app) {
-      const image = message.image?.startsWith("https://") ? message.image : undefined;
+      // Android has room for one picture: the cover if there is one, otherwise the person.
+      const picture = image ?? avatar;
       const result = await getMessaging(app).sendEachForMulticast({
         tokens: androids.map((p) => p.token),
-        notification: { title: message.title, body: message.body, ...(image && { imageUrl: image }) },
+        notification: { title: message.title, body: message.body, ...(picture && { imageUrl: picture }) },
         data,
         android: {
           priority: "high",
@@ -187,7 +206,7 @@ export async function sendPush(userIds: string[], message: PushMessage) {
             icon: "notification_icon",
             sound: "default",
             ...(message.group && { tag: message.group }),
-            ...(image && { imageUrl: image }),
+            ...(picture && { imageUrl: picture }),
           },
         },
       });
