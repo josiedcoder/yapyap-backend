@@ -4,6 +4,7 @@ import { db } from "../db/client.js";
 import { events, giftSends, liveMessages, lives, stories, users } from "../db/schema.js";
 import { logger } from "../logger.js";
 import { publish, rooms } from "../realtime/publish.js";
+import { scorePkGift } from "../routes/pk.js";
 import { GIFTS } from "./gifts.js";
 import { peopleByIds } from "./views.js";
 
@@ -58,6 +59,8 @@ async function chatter(io: Server) {
     await db.insert(liveMessages).values({ liveId: live.id, userId: who, kind: "gift", text });
     const [host] = await db.select({ name: users.name }).from(users).where(eq(users.id, live.hostId));
     publish(rooms.live(live.id), "live:gift", { liveId: live.id, from: user, to: { id: live.hostId, name: host?.name }, gift, count, coins, liveStars: updated?.stars ?? 0 });
+    // In a PK battle it counts for the host's side, like any gift.
+    await scorePkGift(live.id, live.hostId, coins);
   } else if (roll < 0.25) {
     const [m] = await db.insert(liveMessages).values({ liveId: live.id, userId: who, kind: "join", text: "joined" }).returning();
     publish(rooms.live(live.id), "live:message", { liveId: live.id, id: m!.id, kind: "join", text: "joined", user });
