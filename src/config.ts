@@ -61,18 +61,18 @@ const schema = z.object({
    * purchase is connected. Stars earned from free coins are not real money.
    */
   TEST_TOPUP: z.enum(["on", "off"]).default("off"),
-  /** What one Star is worth when cashed out, in naira, after YapYap's share. Shown as an estimate. */
+  /** What one Star is worth when cashed out, in naira, after YapLive's share. Shown as an estimate. */
   STAR_VALUE_NGN: z.coerce.number().positive().default(12),
 
   /**
-   * Force update: app versions below these see a full-screen "Update YapYap" screen they
+   * Force update: app versions below these see a full-screen "Update YapLive" screen they
    * can't get past. Bump them (e.g. 1.0.1) after the new build is live in the stores.
    */
   MIN_APP_VERSION_IOS: z.string().regex(/^\d+(\.\d+)*$/).default("0.0.0"),
   MIN_APP_VERSION_ANDROID: z.string().regex(/^\d+(\.\d+)*$/).default("0.0.0"),
-  /** Where the Update button goes. Set IOS_STORE_URL once the App Store listing exists. */
-  IOS_STORE_URL: z.url().default("https://apps.apple.com/search?term=yapyap"),
-  ANDROID_STORE_URL: z.url().default("https://play.google.com/store/apps/details?id=com.yapyapapp.app"),
+  /** Where the Update button goes: YapLive in each store. */
+  IOS_STORE_URL: z.url().default("https://apps.apple.com/app/id6847519630"),
+  ANDROID_STORE_URL: z.url().default("https://play.google.com/store/apps/details?id=com.yap.live"),
   /** Optional line on the update screen, e.g. what the new version brings. */
   UPDATE_MESSAGE: z.string().default(""),
 
@@ -85,7 +85,14 @@ const schema = z.object({
   APNS_TEAM_ID: z.string().default("PX4HF7G854"),
   /** The .p8 key, base64-encoded (or pasted as is, newlines and all). */
   APNS_AUTH_KEY: z.string().default(""),
-  APNS_TOPIC: z.string().default("com.yapyapapp.app"),
+  /**
+   * The iPhone app ids pushes go to, newest first. A phone from an older build (the old YapYap app,
+   * com.yapyapapp.app) gets its push through the next one, so test phones keep working.
+   */
+  APNS_TOPICS: z
+    .string()
+    .default("com.yap.live,com.yapyapapp.app")
+    .transform((v) => v.split(",").map((t) => t.trim()).filter(Boolean)),
   /** The Firebase service account JSON, base64-encoded or raw. */
   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().default(""),
 

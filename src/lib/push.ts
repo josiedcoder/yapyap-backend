@@ -81,13 +81,13 @@ function apnsSession(sandbox: boolean) {
   return session;
 }
 
-function apnsSend(token: string, sandbox: boolean, payload: string, collapse?: string) {
+function apnsSend(token: string, sandbox: boolean, payload: string, collapse?: string, topic = config.APNS_TOPICS[0]!) {
   return new Promise<{ status: number; reason?: string }>((resolve) => {
     const req = apnsSession(sandbox).request({
       ":method": "POST",
       ":path": `/3/device/${token}`,
       authorization: `bearer ${apnsJwt()}`,
-      "apns-topic": config.APNS_TOPIC,
+      "apns-topic": topic,
       "apns-push-type": "alert",
       "apns-priority": "10",
       ...(collapse && { "apns-collapse-id": collapse.slice(0, 64) }),
@@ -182,6 +182,11 @@ export async function sendPush(userIds: string[], message: PushMessage) {
               return;
             }
             r = other;
+          }
+          // A phone with an older build of the app, under its old app id.
+          for (const topic of config.APNS_TOPICS.slice(1)) {
+            if (r.reason !== "DeviceTokenNotForTopic") break;
+            r = await apnsSend(p.token, p.sandbox, payload, message.group, topic);
           }
           if (r.status === 410 || r.reason === "BadDeviceToken" || r.reason === "DeviceTokenNotForTopic") dead.push(p.token);
           else if (r.status !== 200) logger.warn({ status: r.status, reason: r.reason }, "APNs push failed");

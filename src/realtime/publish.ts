@@ -19,7 +19,7 @@ export const rooms = {
   house: (houseId: string) => `house:${houseId}`,
 };
 
-/** How many connections a user has open right now (any server). Above 0 means YapYap is open somewhere. */
+/** How many connections a user has open right now (any server). Above 0 means YapLive is open somewhere. */
 export const onlineKey = (userId: string) => key("online", userId);
 
 let emitter: Emitter | undefined;

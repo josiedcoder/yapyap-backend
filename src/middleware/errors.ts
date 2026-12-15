@@ -41,7 +41,7 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   // bug, so the client is told to try again.
   if (isConnectionError(err) || /Connection timeout|The client is closed|Socket closed unexpectedly/.test(String((err as Error)?.message))) {
     req.log.warn({ err }, "service unavailable");
-    res.status(503).json({ error: { code: "unavailable", message: "YapYap can't connect right now. Try again in a moment." } });
+    res.status(503).json({ error: { code: "unavailable", message: "YapLive can't connect right now. Try again in a moment." } });
     return;
   }
 

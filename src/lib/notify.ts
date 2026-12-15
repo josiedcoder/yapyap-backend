@@ -20,7 +20,7 @@ const CATEGORY: Record<Notice["kind"], PushCategory> = {
   mention: "messages",
 };
 
-/** The phone's version of a notice. Without one, it reads "{name} {text}" under "YapYap". */
+/** The phone's version of a notice. Without one, it reads "{name} {text}" under "YapLive". */
 export type PushText = Partial<Omit<PushMessage, "category">> & { category?: PushCategory };
 
 async function actorName(id: string | null | undefined) {
@@ -49,7 +49,7 @@ export async function notify(notice: Notice | Notice[], push?: PushText | false)
   await sendPush(
     list.map((n) => n.userId),
     {
-      title: push?.title ?? "YapYap",
+      title: push?.title ?? "YapLive",
       body: push?.body ?? (name ? `${name} ${first.text}` : first.text),
       category: push?.category ?? CATEGORY[first.kind],
       target: push?.target ?? (first.target as Record<string, string> | null | undefined) ?? null,

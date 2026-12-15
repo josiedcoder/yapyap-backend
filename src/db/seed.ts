@@ -42,7 +42,7 @@ const HOUSE_LAST: Record<string, string> = {
 // inbox, wallet and notifications.
 //
 //   npm run db:seed            adds the sample data if it isn't there
-//   npm run db:seed -- --reset wipes every YapYap table first (real accounts too!)
+//   npm run db:seed -- --reset wipes every YapLive table first (real accounts too!)
 
 const reset = process.argv.includes("--reset");
 const S = (folder: string, file: string) => `${config.S3_PREFIX}seed/${folder}/${file}`;
@@ -228,7 +228,7 @@ async function main() {
     { slug: "glow-gang", name: "Glow Gang", cover: scene.mirror, about: "Makeup tips, product drops and weekly tutorials with Adaeze. Members get the masterclass replay.", access: "paid", coins: 300, host: "adaeze", faces: ["zainab", "imani"], base: 1200, tags: ["Beauty"], joined: true },
     { slug: "afrobeats-heads", name: "Afrobeats Heads", cover: scene.blueRoom, about: "New music, hot takes and listening parties every Saturday.", access: "free", host: "amara", faces: ["chidi", "thandi", "jabari"], base: 22000, tags: ["Music"], joined: true },
     { slug: "ludo-kings", name: "Ludo Kings", cover: photo("boys"), about: "Tournaments, rematches and trash talk.", access: "free", host: "chidi", faces: ["kofi", "efua"], base: 5100, tags: ["Games"], joined: true },
-    { slug: "creators-circle", name: "Creators Circle", cover: scene.camera, about: "For creators growing on YapYap. Ask to join and tell us what you make.", access: "private", host: "kwame", faces: ["ama", "bisi"], base: 640, tags: ["Creators"] },
+    { slug: "creators-circle", name: "Creators Circle", cover: scene.camera, about: "For creators growing on YapLive. Ask to join and tell us what you make.", access: "private", host: "kwame", faces: ["ama", "bisi"], base: 640, tags: ["Creators"] },
     { slug: "football-banter", name: "Football Banter", cover: photo("squad"), about: "Match threads, predictions and watch parties.", access: "free", host: "emeka", faces: ["kojo", "olu"], base: 14000, tags: ["Sports"] },
     { slug: "soft-life", name: "Soft Life Travel", cover: scene.beach, about: "Weekend trips, beach days and travel deals across Africa.", access: "paid", coins: 150, host: "bisi", faces: ["fatou", "sade"], base: 2300, tags: ["Travel"] },
     { slug: "nairobi-hikers", name: "Nairobi Hikers", cover: scene.mountain, about: "Sunrise hikes around Nairobi. Private so we can share meeting points safely.", access: "private", host: "wanjiru", faces: ["jabari"], base: 390, tags: ["Outdoors"] },
