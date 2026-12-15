@@ -13,6 +13,7 @@ import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
 import { followingSet, hiddenSet, peopleByIds, type Person } from "../lib/views.js";
+import { endPkFor, livesInPk, scorePkGift } from "./pk.js";
 import { announceWallet, earnStars, spendCoins } from "../lib/wallet.js";
 import { logger } from "../logger.js";
 import { publish, rooms } from "../realtime/publish.js";
@@ -46,6 +47,7 @@ export type LiveView = {
   isNew: boolean;
   following: boolean;
   demo: boolean;
+  pk: boolean;
   startedAt: string;
   status: "live" | "ended";
 };
@@ -65,6 +67,7 @@ export async function liveViews(rows: LiveRow[], viewerId?: string): Promise<Liv
     : [];
   const people = await peopleByIds([...rows.map((r) => r.hostId), ...stage.map((s) => s.userId)]);
   const following = await followingSet(viewerId, rows.map((r) => r.hostId));
+  const inPk = await livesInPk(ids);
   return rows
     .filter((r) => people.has(r.hostId))
     .map((r) => {
@@ -88,6 +91,8 @@ export async function liveViews(rows: LiveRow[], viewerId?: string): Promise<Liv
         isNew: r.startedAt.getTime() > Date.now() - 45 * 60000,
         following: following.has(r.hostId),
         demo: r.demo,
+        /** In a PK battle right now. */
+        pk: inPk.has(r.id),
         startedAt: r.startedAt.toISOString(),
         status: r.status,
       };
@@ -137,6 +142,7 @@ export async function endLive(liveId: string) {
     .returning();
   if (!ended) return null;
   await db.delete(liveStage).where(eq(liveStage.liveId, liveId));
+  await endPkFor(liveId).catch((err) => logger.error({ err }, "ending the PK failed"));
   publish(rooms.live(liveId), "live:ended", { liveId });
   if (!ended.demo) setTimeout(() => void callsService.closeRoom(liveId).catch(() => {}), 4000).unref();
   return ended;
@@ -390,6 +396,7 @@ export function liveRoutes() {
       liveStars: result.liveStars,
     });
     announceWallet(me, { coins: result.left });
+    await scorePkGift(live.id, toId, coins).catch((err) => logger.error({ err }, "PK score failed"));
     if (result.earned) announceWallet(toId, { stars: result.earned.stars });
     if (coins >= 50) {
       // Bell only: they're in the live and see the gift land; a banner would cover it.

@@ -227,6 +227,7 @@ export function userRoutes() {
       // Photos only, for app versions from before videos; `gallery` has both.
       photos: galleryOf(user).filter((g) => !g.video).map((g) => g.url),
       gallery: galleryOf(user),
+      pk: { wins: user.pkWins, streak: user.pkStreak },
       events: await eventViews(eventRows, viewer),
       houses: await houseViews(houseRows, viewer),
       bio: user.bio,

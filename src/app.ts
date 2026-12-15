@@ -16,6 +16,7 @@ import { conversationRoutes } from "./routes/conversations.js";
 import { eventRoutes } from "./routes/events.js";
 import { houseRoutes } from "./routes/houses.js";
 import { liveRoutes } from "./routes/lives.js";
+import { pkRoutes } from "./routes/pk.js";
 import { appRoutes, badgeRoutes, notificationRoutes, searchRoutes, ticketRoutes } from "./routes/misc.js";
 import { discoverRoutes, storyRoutes } from "./routes/stories.js";
 import { meRoutes, reportRoutes, userRoutes } from "./routes/users.js";
@@ -82,6 +83,7 @@ export function createApp() {
   v1.use("/users", userRoutes());
   v1.use("/reports", reportRoutes());
   v1.use("/lives", liveRoutes());
+  v1.use("/pk", pkRoutes());
   v1.use("/stories", storyRoutes());
   v1.use("/discover", discoverRoutes());
   v1.use("/events", eventRoutes());

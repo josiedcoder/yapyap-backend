@@ -6,6 +6,7 @@ import { runMigrations } from "./db/migrate.js";
 import { startDemo } from "./lib/demo.js";
 import { startEventReminders } from "./routes/events.js";
 import { startLiveSweep } from "./routes/lives.js";
+import { startPkTicker } from "./routes/pk.js";
 import { logger } from "./logger.js";
 import { attachRealtime } from "./realtime/server.js";
 import { redis } from "./redis.js";
@@ -27,6 +28,7 @@ const realtime = await attachRealtime(server);
 const stopSweep = startLiveSweep();
 const stopReminders = startEventReminders();
 const stopDemo = startDemo(realtime.io as never);
+const stopPk = startPkTicker(realtime.io as never);
 
 let stopping = false;
 async function shutdown(signal: string) {
@@ -40,6 +42,7 @@ async function shutdown(signal: string) {
   stopSweep();
   stopReminders();
   stopDemo();
+  stopPk();
   // Closing the socket server disconnects everyone and closes the HTTP server too.
   await realtime.close();
   await Promise.allSettled([redis.close(), pool.end()]);

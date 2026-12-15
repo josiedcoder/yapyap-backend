@@ -66,6 +66,9 @@ export const users = pgTable(
     profileDone: boolean("profile_done").notNull().default(false),
     onlineUntil: timestamp("online_until", { withTimezone: true }),
     /** Push categories this person turned off (lives, messages, gifts…). The bell still gets them. */
+    /** PK battles won, and wins in a row (back to 0 on a loss). */
+    pkWins: integer("pk_wins").notNull().default(0),
+    pkStreak: integer("pk_streak").notNull().default(0),
     pushMuted: text("push_muted").array().notNull().default(sql`'{}'::text[]`),
     createdAt: createdAt(),
   },
@@ -190,6 +193,8 @@ export const lives = pgTable(
     stars: integer("stars").notNull().default(0),
     newFollowers: integer("new_followers").notNull().default(0),
     hostSeenAt: timestamp("host_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Waiting for a random PK match since then. */
+    pkWaitingSince: timestamp("pk_waiting_since", { withTimezone: true }),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     endedAt: timestamp("ended_at", { withTimezone: true }),
   },
@@ -385,4 +390,32 @@ export const profileVisits = pgTable(
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.userId, t.visitorId] })],
+);
+
+/**
+ * A PK battle between two lives: five minutes where each side's viewers send gifts, then a
+ * minute for the loser's punishment. Each audience stays in its own live and sees both hosts.
+ */
+export const pkBattles = pgTable(
+  "pk_battles",
+  {
+    id: id(),
+    liveA: uuid("live_a").notNull().references(() => lives.id, { onDelete: "cascade" }),
+    liveB: uuid("live_b").notNull().references(() => lives.id, { onDelete: "cascade" }),
+    hostA: uuid("host_a").notNull().references(() => users.id, { onDelete: "cascade" }),
+    hostB: uuid("host_b").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** invited → active → punishment → ended; or declined / cancelled. */
+    status: text("status").notNull().default("invited"),
+    scoreA: integer("score_a").notNull().default(0),
+    scoreB: integer("score_b").notNull().default(0),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    punishUntil: timestamp("punish_until", { withTimezone: true }),
+    /** "a", "b" or "draw". */
+    winner: text("winner"),
+    /** Between two sample lives, kept going for test builds. */
+    demo: boolean("demo").notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [index("pk_battles_status_idx").on(t.status), index("pk_battles_live_a_idx").on(t.liveA), index("pk_battles_live_b_idx").on(t.liveB)],
 );
