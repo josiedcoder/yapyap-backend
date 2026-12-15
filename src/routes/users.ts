@@ -7,7 +7,7 @@ import { eventViews } from "./events.js";
 import { houseViews } from "./houses.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { compact } from "../lib/format.js";
-import { claimUpload } from "../lib/uploads.js";
+import { claimUpload, isVideoKey } from "../lib/uploads.js";
 import { meView } from "../lib/me.js";
 import { notify } from "../lib/notify.js";
 import { PUSH_CATEGORIES } from "../lib/push.js";
@@ -39,6 +39,7 @@ export async function momentsOf(userId: string, limit = 12) {
 }
 
 const MAX_PHOTOS = 9;
+const MAX_VIDEOS = 3;
 
 export function meRoutes() {
   const router = Router();
@@ -82,9 +83,10 @@ export function meRoutes() {
       const [current] = await db.select({ photos: users.photos, photo: users.photo }).from(users).where(eq(users.id, me));
       const kept = new Set([...(current?.photos ?? []), current?.photo].filter(Boolean));
       photos = [];
-      for (const key of new Set(body.photos)) photos.push(kept.has(key) ? key : (await claimUpload(me, key, ["photo", "avatar"]))!);
-      // The first photo is the one on Discover and at the top of the profile.
-      photo = photos[0] ?? null;
+      for (const key of new Set(body.photos)) photos.push(kept.has(key) ? key : (await claimUpload(me, key, ["photo", "avatar", "clip"]))!);
+      if (photos.filter(isVideoKey).length > MAX_VIDEOS) throw new HttpError(400, "too_many_videos", `You can add up to ${MAX_VIDEOS} videos`);
+      // The first photo (not video) is the one on Discover.
+      photo = photos.find((k) => !isVideoKey(k)) ?? null;
     } else if (photo) {
       // An app that only knows the single cover photo: put it first in the gallery.
       const [current] = await db.select({ photos: users.photos }).from(users).where(eq(users.id, me));
@@ -222,7 +224,9 @@ export function userRoutes() {
       .limit(10);
     res.json({
       person,
-      photos: galleryOf(user),
+      // Photos only, for app versions from before videos; `gallery` has both.
+      photos: galleryOf(user).filter((g) => !g.video).map((g) => g.url),
+      gallery: galleryOf(user),
       events: await eventViews(eventRows, viewer),
       houses: await houseViews(houseRows, viewer),
       bio: user.bio,

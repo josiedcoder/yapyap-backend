@@ -3,6 +3,7 @@ import { db } from "../db/client.js";
 import { follows, users } from "../db/schema.js";
 import { mediaUrl } from "../storage.js";
 import { HttpError } from "./errors.js";
+import { isVideoKey } from "./uploads.js";
 import { followerCount, toPerson } from "./views.js";
 
 /** The signed-in person's own view: their Person plus balances and settings. */
@@ -24,7 +25,7 @@ export async function meView(userId: string) {
     discoverable: u.discoverable,
     gender: u.gender,
     // Keys too, so the app can keep, drop or reorder photos it didn't just upload.
-    photos: u.photos.map((key) => ({ key, url: mediaUrl(key) })).filter((p) => !!p.url),
+    photos: u.photos.map((key) => ({ key, url: mediaUrl(key), video: isVideoKey(key) })).filter((p) => !!p.url),
     email: u.email,
     bio: u.bio,
     languages: u.languages,

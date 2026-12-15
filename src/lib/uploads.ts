@@ -10,6 +10,8 @@ const VIDEO: Record<string, string> = { "video/mp4": "mp4", "video/quicktime": "
 export const UPLOAD_KINDS = {
   avatar: { types: IMAGE, max: 15 * MB },
   photo: { types: IMAGE, max: 15 * MB },
+  /** A short video for the profile slideshow (the app keeps them to 15 seconds). */
+  clip: { types: VIDEO, max: 40 * MB },
   story: { types: { ...IMAGE, ...VIDEO }, max: 120 * MB },
   event: { types: IMAGE, max: 15 * MB },
   house: { types: IMAGE, max: 15 * MB },

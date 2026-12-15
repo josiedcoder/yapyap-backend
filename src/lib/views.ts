@@ -3,6 +3,7 @@ import { db } from "../db/client.js";
 import { blocks, follows, users } from "../db/schema.js";
 import { mediaUrl } from "../storage.js";
 import { compact, level } from "./format.js";
+import { isVideoKey } from "./uploads.js";
 
 export type UserRow = typeof users.$inferSelect;
 
@@ -59,10 +60,13 @@ export function toPerson(row: UserRow, followers = 0): Person {
   };
 }
 
-/** A person's gallery as links. People who never set one show their photo (or avatar). */
-export function galleryOf(row: UserRow): string[] {
+/** A person's slideshow: photos and short videos, in their order. People who never set one show their photo (or avatar). */
+export function galleryOf(row: UserRow): { url: string; video: boolean }[] {
   const keys = row.photos.length ? row.photos : [row.photo ?? row.avatar].filter((k): k is string => !!k);
-  return keys.map((k) => mediaUrl(k)).filter((u): u is string => !!u);
+  return keys.flatMap((k) => {
+    const url = mediaUrl(k);
+    return url ? [{ url, video: isVideoKey(k) }] : [];
+  });
 }
 
 /** People by id, with follower counts, in one query. */
