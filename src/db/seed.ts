@@ -127,6 +127,29 @@ const countryOf: Record<string, string> = {
 };
 
 /** Towns and countries for sample people seeded before those existed. Leaves anything already set. */
+/** Extra gallery photos for a few sample people, so profiles have something to swipe. */
+const extraPhotos: Record<string, string[]> = {
+  ama: [S("posters", "ama-laugh.jpg"), S("posters", "ama-couch.jpg"), S("posters", "ama-dance.jpg")],
+  tunde: [scene.stage],
+  yemi: [photo("besties"), scene.blueRoom],
+  fatou: [scene.beach],
+  adaeze: [scene.mirror],
+  zainab: [scene.cafe],
+  kofi: [photo("squad")],
+};
+
+async function fillPhotos() {
+  const sample = or(eq(users.demo, true), eq(users.email, "tester@yapyap.test"));
+  const rows = await db.select({ id: users.id, handle: users.handle, photo: users.photo, avatar: users.avatar, photos: users.photos }).from(users).where(sample);
+  for (const r of rows) {
+    if (r.photos.length > 1) continue;
+    const key = r.handle === "nkechi.vibes" ? "nkechi" : r.handle;
+    const extra = r.handle === "nkechi.vibes" ? [scene.cafe, scene.beach] : (extraPhotos[key] ?? []);
+    const gallery = [...new Set([r.photo, ...extra, r.avatar].filter((k): k is string => !!k))].slice(0, 9);
+    await db.update(users).set({ photos: gallery }).where(eq(users.id, r.id));
+  }
+}
+
 async function fillPlaces() {
   const sample = or(eq(users.demo, true), eq(users.email, "tester@yapyap.test"));
   for (const [handle, town] of Object.entries(towns)) {
@@ -146,6 +169,7 @@ async function main() {
   const [already] = await db.select({ id: users.id }).from(users).where(eq(users.handle, "ama"));
   if (already) {
     await fillPlaces();
+    await fillPhotos();
     console.log("Sample data is already there (use --reset to start over).");
     return;
   }

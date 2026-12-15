@@ -158,7 +158,7 @@ export function eventRoutes() {
       { userId: event.hostId, actorId: me, kind: "event", text: `is going to ${event.title}`, target: { event: event.id } },
       {
         title: event.coins ? "🎟️ You sold a ticket" : "🎟️ New RSVP",
-        body: `${guest?.name ?? "Someone"} is going to ${event.title}${event.coins ? ` · +${event.coins.toLocaleString("en")} Stars` : ""}`,
+        body: `${guest?.name ?? "Someone"} is going to ${event.title}${event.coins ? ` · +${event.coins.toLocaleString("en")} Gold` : ""}`,
       },
     );
     res.status(201).json({ code });

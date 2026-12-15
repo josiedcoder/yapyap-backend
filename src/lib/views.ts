@@ -59,6 +59,12 @@ export function toPerson(row: UserRow, followers = 0): Person {
   };
 }
 
+/** A person's gallery as links. People who never set one show their photo (or avatar). */
+export function galleryOf(row: UserRow): string[] {
+  const keys = row.photos.length ? row.photos : [row.photo ?? row.avatar].filter((k): k is string => !!k);
+  return keys.map((k) => mediaUrl(k)).filter((u): u is string => !!u);
+}
+
 /** People by id, with follower counts, in one query. */
 export async function peopleByIds(ids: string[]): Promise<Map<string, Person>> {
   const unique = [...new Set(ids.filter(Boolean))];

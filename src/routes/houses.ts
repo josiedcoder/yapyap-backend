@@ -235,7 +235,7 @@ export function houseRoutes() {
       const [member] = await db.select({ name: users.name }).from(users).where(eq(users.id, me));
       await notify(
         { userId: house.hostId, actorId: me, kind: "house", text: `joined ${house.name}`, target: { house: house.slug } },
-        { title: `💰 New member in ${house.name}`, body: `${member?.name ?? "Someone"} joined · +${(house.coins ?? 0).toLocaleString("en")} Stars` },
+        { title: `💰 New member in ${house.name}`, body: `${member?.name ?? "Someone"} joined · +${(house.coins ?? 0).toLocaleString("en")} Gold` },
       );
     }
     res.json({ status: "member" });

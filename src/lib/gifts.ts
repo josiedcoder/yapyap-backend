@@ -1,4 +1,6 @@
-/** The gift catalogue. Hosts earn one Star for every coin a gift costs. */
+import { config } from "../config.js";
+
+/** The gift catalogue. Hosts earn one Gold for every coin a gift costs. */
 export const GIFTS = [
   { id: "rose", name: "Rose", coins: 1 },
   { id: "clap", name: "Applause", coins: 5 },
@@ -23,3 +25,6 @@ export const COIN_PACKS = [
   { id: "c3000", coins: 3000, price: "₦37,000", bonus: 300 },
   { id: "c6000", coins: 6000, price: "₦72,000", bonus: 800 },
 ] as const;
+
+/** What one Gold is worth in naira when cashed out: the creator's share of a coin. */
+export const GOLD_VALUE_NGN = Math.floor(config.CREATOR_SHARE * config.COIN_VALUE_NGN * 100) / 100;

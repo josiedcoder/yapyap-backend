@@ -231,7 +231,7 @@ export function conversationRoutes() {
         { userId: otherId, actorId: me, kind: "gift", text: `sent you a ${gift.name} in messages`, target: { chat: c.id } },
         {
           title: `🎁 ${who} sent you a ${gift.name}`,
-          body: `+${gift.coins.toLocaleString("en")} Stars${body.text ? ` · “${body.text.slice(0, 80)}”` : ""}`,
+          body: `+${gift.coins.toLocaleString("en")} Gold${body.text ? ` · “${body.text.slice(0, 80)}”` : ""}`,
           category: "gifts",
           group: `chat-${c.id}`,
         },

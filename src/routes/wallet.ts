@@ -6,7 +6,7 @@ import { db } from "../db/client.js";
 import { giftSends, ledger, users } from "../db/schema.js";
 import { HttpError } from "../lib/errors.js";
 import { ago } from "../lib/format.js";
-import { COIN_PACKS, GIFTS } from "../lib/gifts.js";
+import { COIN_PACKS, GIFTS, GOLD_VALUE_NGN } from "../lib/gifts.js";
 import { startUpload, UPLOAD_KINDS, type UploadKind } from "../lib/uploads.js";
 import { peopleByIds } from "../lib/views.js";
 import { addCoins, announceWallet } from "../lib/wallet.js";
@@ -44,7 +44,8 @@ export function walletRoutes() {
       coins: user.coins,
       stars: user.stars,
       starsTotal: user.starsTotal,
-      starValue: config.STAR_VALUE_NGN,
+      starValue: GOLD_VALUE_NGN,
+      creatorShare: config.CREATOR_SHARE,
       testTopup: config.TEST_TOPUP === "on",
       packs: COIN_PACKS,
       earnings: {

@@ -32,6 +32,8 @@ export const users = pgTable(
     avatar: text("avatar"),
     /** A big portrait for the profile header and Discover. */
     photo: text("photo"),
+    /** The profile gallery, in order, up to 9. The first is also `photo`. */
+    photos: text("photos").array().notNull().default(sql`'{}'::text[]`),
     bio: text("bio").notNull().default(""),
     city: text("city"),
     /** Where they live, as a two-letter code (NG, GH…). Not the same as nationality. */

@@ -8,7 +8,7 @@ import { follows, giftSends, houseMembers, houses, liveMessages, liveStage, live
 import { callsService } from "../lib/calls-service.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { compact } from "../lib/format.js";
-import { giftById } from "../lib/gifts.js";
+import { giftById, GOLD_VALUE_NGN } from "../lib/gifts.js";
 import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
@@ -153,7 +153,7 @@ async function summaryOf(live: LiveRow) {
     seconds: Math.round((end.getTime() - live.startedAt.getTime()) / 1000),
     peakViewers: live.peakViewers,
     stars: live.stars,
-    starsValue: Math.round(live.stars * config.STAR_VALUE_NGN),
+    starsValue: Math.round(live.stars * GOLD_VALUE_NGN),
     newFollowers: live.newFollowers,
     gifts: gifts?.n ?? 0,
     topGifters: await topGifters(live.id, 3),

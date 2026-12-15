@@ -61,8 +61,13 @@ const schema = z.object({
    * purchase is connected. Stars earned from free coins are not real money.
    */
   TEST_TOPUP: z.enum(["on", "off"]).default("off"),
-  /** What one Star is worth when cashed out, in naira, after YapLive's share. Shown as an estimate. */
-  STAR_VALUE_NGN: z.coerce.number().positive().default(12),
+  /**
+   * Creators keep this share of what a gift is worth; YapLive keeps the rest (and pays the
+   * stores' fee out of it). One coin spent on someone earns them one Gold.
+   */
+  CREATOR_SHARE: z.coerce.number().min(0).max(1).default(0.6),
+  /** What a coin brings in, in naira: the cheapest it sells for (6,800 for ₦72,000 ≈ ₦10.59). */
+  COIN_VALUE_NGN: z.coerce.number().positive().default(10.5),
 
   /**
    * Force update: app versions below these see a full-screen "Update YapLive" screen they

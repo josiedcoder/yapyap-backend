@@ -12,7 +12,7 @@ import { meView } from "../lib/me.js";
 import { notify } from "../lib/notify.js";
 import { PUSH_CATEGORIES } from "../lib/push.js";
 import { countryCode, handleSchema } from "../lib/params.js";
-import { followingSet, peopleByIds, type Person } from "../lib/views.js";
+import { followingSet, galleryOf, peopleByIds, type Person } from "../lib/views.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { mediaUrl } from "../storage.js";
 
@@ -38,6 +38,8 @@ export async function momentsOf(userId: string, limit = 12) {
   }));
 }
 
+const MAX_PHOTOS = 9;
+
 export function meRoutes() {
   const router = Router();
   router.use(requireAuth);
@@ -62,6 +64,8 @@ export function meRoutes() {
         languages: z.string().trim().max(120).nullish(),
         avatar: z.string().nullish(),
         photo: z.string().nullish(),
+        /** The whole gallery, in order: keys already in it, or new uploads. */
+        photos: z.array(z.string().min(1).max(300)).max(MAX_PHOTOS).optional(),
         giftToMessage: z.number().int().min(1).max(10000).nullish(),
         profileDone: z.boolean().optional(),
       })
@@ -71,13 +75,27 @@ export function meRoutes() {
       if (taken && taken.id !== me) throw new HttpError(409, "handle_taken", "That username is taken");
     }
     const avatar = body.avatar ? await claimUpload(me, body.avatar, ["avatar"]) : body.avatar;
-    const photo = body.photo ? await claimUpload(me, body.photo, ["photo", "avatar"]) : body.photo;
+    let photo = body.photo ? await claimUpload(me, body.photo, ["photo", "avatar"]) : body.photo;
+    let photos: string[] | undefined;
+    if (body.photos) {
+      const [current] = await db.select({ photos: users.photos, photo: users.photo }).from(users).where(eq(users.id, me));
+      const kept = new Set([...(current?.photos ?? []), current?.photo].filter(Boolean));
+      photos = [];
+      for (const key of new Set(body.photos)) photos.push(kept.has(key) ? key : (await claimUpload(me, key, ["photo", "avatar"]))!);
+      // The first photo is the one on Discover and at the top of the profile.
+      photo = photos[0] ?? null;
+    } else if (photo) {
+      // An app that only knows the single cover photo: put it first in the gallery.
+      const [current] = await db.select({ photos: users.photos }).from(users).where(eq(users.id, me));
+      photos = [photo, ...(current?.photos ?? []).slice(1)].slice(0, MAX_PHOTOS);
+    }
     await db
       .update(users)
       .set({
         ...body,
         ...(avatar !== undefined && { avatar }),
         ...(photo !== undefined && { photo }),
+        ...(photos && { photos }),
       })
       .where(eq(users.id, me));
     res.json(await meView(me));
@@ -203,6 +221,7 @@ export function userRoutes() {
       .limit(10);
     res.json({
       person,
+      photos: galleryOf(user),
       events: await eventViews(eventRows, viewer),
       houses: await houseViews(houseRows, viewer),
       bio: user.bio,
