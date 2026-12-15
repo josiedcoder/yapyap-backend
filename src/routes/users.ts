@@ -59,6 +59,7 @@ export function meRoutes() {
         country: countryCode.nullish(),
         town: z.string().trim().max(60).nullish(),
         discoverable: z.boolean().optional(),
+        gender: z.enum(["woman", "man"]).optional(),
         nationality: z.string().trim().max(60).nullish(),
         job: z.string().trim().max(60).nullish(),
         languages: z.string().trim().max(120).nullish(),

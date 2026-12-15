@@ -46,7 +46,9 @@ async function chatter(io: Server) {
   const user = (await peopleByIds([who])).get(who) ?? null;
   const roll = Math.random();
   if (roll < 0.12) {
-    const gift = GIFTS[Math.floor(Math.random() * 4)]!;
+    // Now and then a big animated gift, so demo lives show them off.
+    const big = Math.random() < 0.15;
+    const gift = big ? GIFTS[4 + Math.floor(Math.random() * (GIFTS.length - 4))]! : GIFTS[Math.floor(Math.random() * 4)]!;
     const count = gift.coins >= 50 ? 1 : [1, 3, 5, 10][Math.floor(Math.random() * 4)]!;
     const coins = gift.coins * count;
     await db.insert(giftSends).values({ fromId: who, toId: live.hostId, liveId: live.id, giftId: gift.id, count, coins });

@@ -22,6 +22,7 @@ export async function meView(userId: string) {
     // Your own town, even while you're hidden from others.
     town: u.town,
     discoverable: u.discoverable,
+    gender: u.gender,
     // Keys too, so the app can keep, drop or reorder photos it didn't just upload.
     photos: u.photos.map((key) => ({ key, url: mediaUrl(key) })).filter((p) => !!p.url),
     email: u.email,

@@ -127,19 +127,27 @@ export function discoverRoutes() {
   const router = Router();
 
   const placeOf = async (viewer?: string) => {
-    const [me] = viewer ? await db.select({ city: users.city, town: users.town }).from(users).where(eq(users.id, viewer)) : [];
-    return { city: me?.city || null, town: me?.town || null };
+    const [me] = viewer ? await db.select({ city: users.city, town: users.town, gender: users.gender }).from(users).where(eq(users.id, viewer)) : [];
+    return { city: me?.city || null, town: me?.town || null, wants: wantedGender(me?.gender) };
   };
+  /** Women see men and men see women. Guests, and anyone who hasn't said, see everyone. */
+  const wantedGender = (gender?: string | null) => (gender === "man" ? "woman" : gender === "woman" ? "man" : null);
+  const ofGender = (wants: string | null) => (wants ? eq(users.gender, wants) : undefined);
+  /** The filter's choice (?show=women|men|everyone) wins over the default. */
+  const showSchema = z.enum(["women", "men", "everyone"]).optional();
+  const wantsFor = (show: z.infer<typeof showSchema>, fallback: string | null) =>
+    show === "everyone" ? null : show === "women" ? "woman" : show === "men" ? "man" : fallback;
 
   /** The stories row, and people in your city for "People near you". */
   router.get("/", async (req, res) => {
     const viewer = req.userId;
     const [rail, hidden, following, place] = await Promise.all([storyRail(viewer), hiddenSet(viewer), followingSet(viewer), placeOf(viewer)]);
+    const wants = wantsFor(showSchema.catch(undefined).parse(req.query.show), place.wants);
     const city = place.city ?? "Lagos";
     const rows = await db
       .select({ id: users.id })
       .from(users)
-      .where(and(users.discoverable, sql`lower(${users.city}) = lower(${city})`, viewer ? ne(users.id, viewer) : undefined))
+      .where(and(users.discoverable, ofGender(wants), sql`lower(${users.city}) = lower(${city})`, viewer ? ne(users.id, viewer) : undefined))
       .orderBy(desc(sql`coalesce(lower(${users.town}) = lower(${place.town}::text), false)`), desc(followerCount), users.id)
       .limit(40);
     const people = await peopleByIds(rows.map((n) => n.id));
@@ -149,17 +157,19 @@ export function discoverRoutes() {
         .filter((n) => people.has(n.id) && !hidden.has(n.id))
         .map((n) => ({ person: people.get(n.id)!, distance: `In ${people.get(n.id)!.town ?? city}`, isFollowing: following.has(n.id) })),
       city,
+      show: place.wants === "woman" ? "women" : place.wants === "man" ? "men" : "everyone",
     });
   });
 
   /** Countries and cities with someone to find, busiest first, for the Discover filter. */
   router.get("/places", async (req, res) => {
     const viewer = req.userId;
-    const hidden = await hiddenSet(viewer);
+    const [hidden, place] = await Promise.all([hiddenSet(viewer), placeOf(viewer)]);
+    const wants = wantsFor(showSchema.catch(undefined).parse(req.query.show), place.wants);
     const rows = await db
       .select({ country: sql<string>`${users.country}`, city: sql<string | null>`mode() within group (order by ${users.city})`, people: sql<number>`count(*)::int` })
       .from(users)
-      .where(and(users.discoverable, isNotNull(users.country), viewer ? ne(users.id, viewer) : undefined, hidden.size ? notInArray(users.id, [...hidden]) : undefined))
+      .where(and(users.discoverable, ofGender(wants), isNotNull(users.country), viewer ? ne(users.id, viewer) : undefined, hidden.size ? notInArray(users.id, [...hidden]) : undefined))
       .groupBy(users.country, sql`lower(${users.city})`)
       .orderBy(desc(sql`count(*)`), sql`lower(${users.city})`);
     const countries = new Map<string, { code: string; people: number; cities: { name: string; people: number }[] }>();
@@ -175,8 +185,9 @@ export function discoverRoutes() {
   /** Everyone who lets themselves be found: your town first, then your city, then the most followed. */
   router.get("/people", async (req, res) => {
     const viewer = req.userId;
-    const { offset, country, city } = z
+    const { offset, country, city, show } = z
       .object({
+        show: showSchema,
         offset: z.coerce.number().int().min(0).max(100_000).default(0),
         country: countryCode.optional(),
         city: z.string().trim().min(1).max(60).optional(),
@@ -189,6 +200,7 @@ export function discoverRoutes() {
       .where(
         and(
           users.discoverable,
+          ofGender(wantsFor(show, place.wants)),
           viewer ? ne(users.id, viewer) : undefined,
           hidden.size ? notInArray(users.id, [...hidden]) : undefined,
           country ? eq(users.country, country) : undefined,

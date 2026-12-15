@@ -6,8 +6,14 @@ export const GIFTS = [
   { id: "clap", name: "Applause", coins: 5 },
   { id: "mic", name: "Microphone", coins: 20 },
   { id: "fire", name: "Fire", coins: 50 },
+  // Big gifts: these play a full-screen animation with sound for everyone in the live.
   { id: "crown", name: "Crown", coins: 199 },
+  { id: "drum", name: "Talking Drum", coins: 299 },
   { id: "rocket", name: "Rocket", coins: 999 },
+  { id: "car", name: "Sports Car", coins: 1999 },
+  { id: "lion", name: "King Lion", coins: 2999 },
+  { id: "jet", name: "Private Jet", coins: 4999 },
+  { id: "palace", name: "Gold Palace", coins: 9999 },
 ] as const;
 
 export type GiftId = (typeof GIFTS)[number]["id"];

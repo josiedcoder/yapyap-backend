@@ -150,6 +150,14 @@ async function fillPhotos() {
   }
 }
 
+const MEN = new Set(["tunde", "kofi", "chidi", "kwame", "emeka", "segun", "jabari", "olu", "kojo"]);
+const genderOf = (handle: string) => (MEN.has(handle) ? "man" : "woman");
+
+async function fillGenders() {
+  const rows = await db.select({ id: users.id, handle: users.handle }).from(users).where(and(isNull(users.gender), or(eq(users.demo, true), eq(users.email, "tester@yapyap.test"))));
+  for (const r of rows) await db.update(users).set({ gender: r.handle === "nkechi.vibes" ? "woman" : genderOf(r.handle) }).where(eq(users.id, r.id));
+}
+
 async function fillPlaces() {
   const sample = or(eq(users.demo, true), eq(users.email, "tester@yapyap.test"));
   for (const [handle, town] of Object.entries(towns)) {
@@ -170,6 +178,7 @@ async function main() {
   if (already) {
     await fillPlaces();
     await fillPhotos();
+    await fillGenders();
     console.log("Sample data is already there (use --reset to start over).");
     return;
   }
@@ -190,6 +199,7 @@ async function main() {
         country: countryOf[p.city] ?? null,
         town: towns[key] ?? null,
         discoverable: true,
+        gender: genderOf(key),
         nationality: p.nationality,
         job: p.job,
         languages: languagesFor(p.nationality),
@@ -224,6 +234,7 @@ async function main() {
       country: "NG",
       town: towns["nkechi.vibes"],
       discoverable: true,
+      gender: "woman",
       nationality: "Nigerian",
       job: "Content creator",
       languages: "English, Pidgin, Igbo",

@@ -42,6 +42,8 @@ export const users = pgTable(
     town: text("town"),
     /** Shown to others on Discover. New accounts choose while setting up; off until then. */
     discoverable: boolean("discoverable").notNull().default(false),
+    /** "woman" or "man", chosen while signing up. Discover shows people the other one. */
+    gender: text("gender"),
     nationality: text("nationality"),
     job: text("job"),
     languages: text("languages"),
