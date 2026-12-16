@@ -9,7 +9,7 @@ import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { mediaUrl } from "../storage.js";
 import { unreadMessages } from "./conversations.js";
 import { eventViews, myTickets } from "./events.js";
-import { houseViews } from "./houses.js";
+import { houseViews, listable } from "./houses.js";
 import { liveViews } from "./lives.js";
 
 export function notificationRoutes() {
@@ -90,7 +90,7 @@ export function searchRoutes() {
       people: [...people.values()].filter((p) => !hidden.has(p.id)),
       lives: (await liveViews(liveRows, req.userId)).filter((l) => !hidden.has(l.host.id)),
       events: await eventViews(eventRows, req.userId),
-      houses: await houseViews(houseRows, req.userId),
+      houses: (await houseViews(houseRows, req.userId)).filter(listable),
     });
   });
   return router;

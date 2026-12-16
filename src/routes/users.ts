@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db } from "../db/client.js";
 import { blocks, events, follows, houseMembers, houses, lives, profileVisits, pushTokens, reports, stories, users } from "../db/schema.js";
 import { eventViews } from "./events.js";
-import { houseViews } from "./houses.js";
+import { houseViews, listable } from "./houses.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { compact } from "../lib/format.js";
 import { claimUpload, isVideoKey } from "../lib/uploads.js";
@@ -281,7 +281,7 @@ export function userRoutes() {
       gallery: galleryOf(user),
       pk: { wins: user.pkWins, streak: user.pkStreak },
       events: await eventViews(eventRows, viewer),
-      houses: await houseViews(houseRows, viewer),
+      houses: (await houseViews(houseRows, viewer)).filter(listable),
       bio: user.bio,
       following: compact(counts?.following ?? 0),
       followers: compact(counts?.followers ?? 0),

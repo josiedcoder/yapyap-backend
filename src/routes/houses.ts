@@ -97,6 +97,7 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
         cover: mediaUrl(r.cover),
         about: r.about,
         access: r.access,
+        hidden: r.hidden,
         coins: r.coins,
         members: compact(r.baseMembers + (c?.n ?? 0)),
         memberCount: r.baseMembers + (c?.n ?? 0),
@@ -114,6 +115,11 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
         liveId: liveRows.find((x) => x.houseId === r.id)?.id ?? null,
       };
     });
+}
+
+/** Hidden houses show in lists and search only for their host and members. */
+export function listable(h: { hidden: boolean; joined: boolean; isHost: boolean }) {
+  return !h.hidden || h.joined || h.isHost;
 }
 
 async function postViews(rows: PostRow[], viewer?: string) {
@@ -156,7 +162,7 @@ export function houseRoutes() {
   router.get("/", async (req, res) => {
     const viewer = req.userId;
     const rows = await db.select().from(houses).orderBy(desc(houses.baseMembers)).limit(100);
-    const views = await houseViews(rows, viewer);
+    const views = (await houseViews(rows, viewer)).filter(listable);
     res.json({
       mine: views.filter((h) => h.joined || h.isHost).sort((a, b) => b.unread - a.unread),
       discover: views.filter((h) => !h.joined && !h.isHost),
@@ -188,6 +194,7 @@ export function houseRoutes() {
         coins: z.number().int().min(10).max(100000).nullish(),
         tags: z.array(z.string().trim().min(1).max(20)).max(5).default([]),
         cover: z.string().nullish(),
+        hidden: z.boolean().default(false),
       })
       .parse(req.body);
     if (body.access === "paid" && !body.coins) throw new HttpError(400, "price", "Set a monthly price in coins");
@@ -197,13 +204,24 @@ export function houseRoutes() {
     for (let i = 2; (await db.select({ id: houses.id }).from(houses).where(eq(houses.slug, slug))).length; i++) slug = `${slugBase}-${i}`;
     const [house] = await db
       .insert(houses)
-      .values({ hostId: me, name: body.name, about: body.about, access: body.access, coins: body.access === "paid" ? body.coins! : null, tags: body.tags, cover, slug })
+      .values({ hostId: me, name: body.name, about: body.about, access: body.access, coins: body.access === "paid" ? body.coins! : null, tags: body.tags, cover, slug, hidden: body.hidden })
       .returning();
     await db.insert(houseMembers).values({ houseId: house!.id, userId: me });
     const [me_] = await db.select({ name: users.name }).from(users).where(eq(users.id, me));
     await db.insert(housePosts).values({ houseId: house!.id, kind: "system", text: `Welcome to ${house!.name}. Be kind, no spam, no selling without asking ${me_?.name ?? "the host"}.` });
     const [view] = await houseViews([house!], me);
     res.status(201).json(view);
+  });
+
+  /** The host's settings: for now, whether the house is hidden from people outside it. */
+  router.patch("/:id", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const house = await houseOr404(req.params.id);
+    if (house.hostId !== me) throw new HttpError(403, "not_host", "Only the host can change this");
+    const body = z.object({ hidden: z.boolean().optional() }).parse(req.body);
+    const [updated] = await db.update(houses).set(body).where(eq(houses.id, house.id)).returning();
+    const [view] = await houseViews([updated!], me);
+    res.json(view);
   });
 
   /** Joins: free at once, private by request, paid for 30 days of coins (the host earns Stars). */

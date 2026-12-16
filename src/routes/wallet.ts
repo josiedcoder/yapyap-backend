@@ -3,7 +3,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
-import { giftSends, ledger, users } from "../db/schema.js";
+import { gameResults, giftSends, ledger, users } from "../db/schema.js";
 import { HttpError } from "../lib/errors.js";
 import { ago } from "../lib/format.js";
 import { COIN_PACKS, GIFTS, GOLD_VALUE_NGN } from "../lib/gifts.js";
@@ -12,6 +12,7 @@ import { peopleByIds } from "../lib/views.js";
 import { addCoins, announceWallet } from "../lib/wallet.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { pastLives } from "./lives.js";
+import { RANKED_GAMES } from "./games.js";
 
 const since = (interval: string) => sql`now() - ${interval}::interval`;
 
@@ -92,9 +93,30 @@ export function catalogRoutes() {
 export function rankingRoutes() {
   const router = Router();
   router.get("/", async (req, res) => {
-    const type = req.query.type === "gifters" ? "gifters" : "hosts";
+    const type = req.query.type === "gifters" ? "gifters" : req.query.type === "games" ? "games" : "hosts";
     const period = ["day", "week", "all"].includes(String(req.query.period)) ? String(req.query.period) : "week";
     const window = period === "day" ? since("1 day") : period === "week" ? since("7 days") : sql`'epoch'::timestamptz`;
+    if (type === "games") {
+      // Most wins; fewer games played breaks a tie. ?game= narrows it to one game.
+      const game = RANKED_GAMES.find((g) => g === req.query.game);
+      const wins = sql<number>`(count(*) filter (where ${gameResults.result} = 'win'))::int`;
+      const games = await db
+        .select({ id: gameResults.userId, score: wins, played: sql<number>`count(*)::int` })
+        .from(gameResults)
+        .where(and(gte(gameResults.createdAt, window), game ? eq(gameResults.game, game) : undefined))
+        .groupBy(gameResults.userId)
+        .having(sql`count(*) filter (where ${gameResults.result} = 'win') > 0`)
+        .orderBy(desc(wins), sql`count(*)`)
+        .limit(50);
+      const people = await peopleByIds(games.map((r) => r.id));
+      return void res.json({
+        type,
+        period,
+        game: game ?? null,
+        games: RANKED_GAMES,
+        rows: games.filter((r) => people.has(r.id)).map((r, i) => ({ rank: i + 1, person: people.get(r.id)!, score: r.score, played: r.played })),
+      });
+    }
     const rows =
       type === "hosts"
         ? await db

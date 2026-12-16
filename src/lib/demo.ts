@@ -6,6 +6,7 @@ import { logger } from "../logger.js";
 import { publish, rooms } from "../realtime/publish.js";
 import { scorePkGift } from "../routes/pk.js";
 import { GIFTS, isPremiumGift } from "./gifts.js";
+import { demoGames } from "../routes/games.js";
 
 /** Sample viewers send the animated gifts, never Premium-only ones. */
 const BIG = GIFTS.slice(4).filter((g) => !isPremiumGift(g));
@@ -80,10 +81,14 @@ export function startDemo(io: Server) {
   void guard("refresh", refresh)();
   const a = setInterval(guard("refresh", refresh), 10 * 60_000);
   const b = setInterval(guard("chatter", () => chatter(io as Server)), 3_500);
+  void guard("games", demoGames)();
+  const c = setInterval(guard("games", demoGames), 2 * 60_000);
   a.unref();
   b.unref();
+  c.unref();
   return () => {
     clearInterval(a);
     clearInterval(b);
+    clearInterval(c);
   };
 }

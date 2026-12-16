@@ -21,6 +21,7 @@ import { appRoutes, badgeRoutes, notificationRoutes, searchRoutes, ticketRoutes 
 import { discoverRoutes, storyRoutes } from "./routes/stories.js";
 import { meRoutes, reportRoutes, userRoutes } from "./routes/users.js";
 import { catalogRoutes, rankingRoutes, uploadRoutes, walletRoutes } from "./routes/wallet.js";
+import { gameRoutes } from "./routes/games.js";
 
 /** Builds the app. Connect Redis first: the rate limiters load their scripts here. */
 export function createApp() {
@@ -96,6 +97,7 @@ export function createApp() {
   v1.use("/wallet", walletRoutes());
   v1.use("/catalog", catalogRoutes());
   v1.use("/rankings", rankingRoutes());
+  v1.use("/games", gameRoutes());
   v1.use("/uploads", uploadRoutes());
   app.use("/v1", apiLimiter(), authenticate, v1);
 

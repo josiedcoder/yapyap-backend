@@ -131,6 +131,8 @@ export const houses = pgTable("houses", {
   /** Paid houses: coins for 30 days. */
   coins: integer("coins"),
   tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
+  /** Hidden houses only show in lists and search for their members; others need the link. */
+  hidden: boolean("hidden").notNull().default(false),
   /** Seeded houses show a believable member count before real people join. */
   baseMembers: integer("base_members").notNull().default(0),
   createdAt: createdAt(),
@@ -410,6 +412,19 @@ export const profileVisits = pgTable(
  * A PK battle between two lives: five minutes where each side's viewers send gifts, then a
  * minute for the loser's punishment. Each audience stays in its own live and sees both hosts.
  */
+/** A finished game, for the gaming rankings. Games run on the phone, which reports the result. */
+export const gameResults = pgTable(
+  "game_results",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    game: text("game").notNull(),
+    result: text("result", { enum: ["win", "loss", "draw"] }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("game_results_game_idx").on(t.game, t.createdAt), index("game_results_time_idx").on(t.createdAt)],
+);
+
 export const pkBattles = pgTable(
   "pk_battles",
   {
