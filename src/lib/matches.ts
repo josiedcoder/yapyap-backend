@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lt, ne, notInArray, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { gameMatches, gamePlayers, gameResults } from "../db/schema.js";
 import { applyLudo, createLudo, ludoBot, type Color, type LudoAction, type LudoState } from "../games/ludo.js";
@@ -20,6 +20,8 @@ export const MAX_PLAYERS = 4;
 export const TURN_SECONDS = 30;
 /** Requests nobody answered go stale. */
 const INVITE_MINUTES = 30;
+/** Quick match: how long you stay in the queue before it gives up. */
+export const QUICK_MINUTES = 5;
 
 type Match = typeof gameMatches.$inferSelect;
 type PlayerRow = typeof gamePlayers.$inferSelect;
@@ -142,6 +144,8 @@ export async function matchView(m: Match, viewer: string) {
     deadline: m.status === "playing" ? (m.turnDeadline?.toISOString() ?? null) : null,
     state: m.state && mySeat >= 0 ? viewState(m.game, m.state as State, mySeat) : null,
     winner: m.winnerId ? (people.get(m.winnerId) ?? null) : null,
+    /** A quick match still looking for a second player. */
+    open: m.open,
     createdAt: m.createdAt.toISOString(),
   };
 }
@@ -265,6 +269,67 @@ export async function leave(id: string, userId: string) {
   return row;
 }
 
+/**
+ * Quick match: takes the seat in the oldest match someone else opened for this game, or opens
+ * one and waits there. Two players, real people only; nobody you've blocked (or who blocked you).
+ * Returns the match and the host to tell, when you were the one who completed it.
+ */
+export async function quickMatch(userId: string, game: MatchGame, avoid: string[]): Promise<{ match: Match; joinedHost: string | null }> {
+  // Already in the queue for this game: stay in the same place.
+  const [mine] = await db
+    .select()
+    .from(gameMatches)
+    .where(and(eq(gameMatches.hostId, userId), eq(gameMatches.game, game), eq(gameMatches.open, true), eq(gameMatches.status, "waiting")))
+    .limit(1);
+  if (mine) return { match: mine, joinedHost: null };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const taken = await db.transaction(async (tx) => {
+      const [m] = await tx
+        .select()
+        .from(gameMatches)
+        .where(
+          and(
+            eq(gameMatches.game, game),
+            eq(gameMatches.open, true),
+            eq(gameMatches.status, "waiting"),
+            ne(gameMatches.hostId, userId),
+            gt(gameMatches.createdAt, new Date(Date.now() - QUICK_MINUTES * 60_000)),
+            avoid.length ? notInArray(gameMatches.hostId, avoid) : undefined,
+          ),
+        )
+        .orderBy(asc(gameMatches.createdAt))
+        .limit(1)
+        .for("update", { skipLocked: true });
+      if (!m) return null;
+      await tx.update(gameMatches).set({ open: false }).where(eq(gameMatches.id, m.id));
+      await tx.insert(gamePlayers).values({ matchId: m.id, userId, status: "joined", answeredAt: new Date() }).onConflictDoUpdate({
+        target: [gamePlayers.matchId, gamePlayers.userId],
+        set: { status: "joined", answeredAt: new Date() },
+      });
+      return m;
+    });
+    if (!taken) break;
+    const started = await start(taken.id).catch(() => null);
+    if (started) {
+      // Both of you are playing now: leave any other quick-match queues.
+      const others = await db
+        .update(gameMatches)
+        .set({ status: "cancelled", open: false, endedAt: new Date(), version: sql`${gameMatches.version} + 1` })
+        .where(and(inArray(gameMatches.hostId, [userId, taken.hostId]), eq(gameMatches.open, true), eq(gameMatches.status, "waiting")))
+        .returning();
+      for (const o of others) await announce(o);
+      return { match: started, joinedHost: taken.hostId };
+    }
+    // The other player gave up just then: look again.
+  }
+  const match = await db.transaction(async (tx) => {
+    const [m] = await tx.insert(gameMatches).values({ game, hostId: userId, open: true }).returning();
+    await tx.insert(gamePlayers).values({ matchId: m!.id, userId, status: "joined", answeredAt: new Date() });
+    return m!;
+  });
+  return { match, joinedHost: null };
+}
+
 /* ---------- the clock ---------- */
 
 /** Plays overdue turns for whoever went quiet, and retires requests nobody answered. */
@@ -293,6 +358,13 @@ export async function tickMatches() {
     .where(and(eq(gameMatches.status, "waiting"), lt(gameMatches.createdAt, new Date(Date.now() - INVITE_MINUTES * 60_000))))
     .returning();
   for (const m of stale) await announce(m);
+  // Quick matches nobody took.
+  const unmatched = await db
+    .update(gameMatches)
+    .set({ status: "cancelled", open: false, endedAt: new Date(), version: sql`${gameMatches.version} + 1` })
+    .where(and(eq(gameMatches.status, "waiting"), eq(gameMatches.open, true), lt(gameMatches.createdAt, new Date(Date.now() - QUICK_MINUTES * 60_000))))
+    .returning();
+  for (const m of unmatched) await announce(m);
 }
 
 let clock: NodeJS.Timeout | undefined;

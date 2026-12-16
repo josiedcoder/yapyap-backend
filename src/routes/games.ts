@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db } from "../db/client.js";
 import { gameMatches, gamePlayers, gameResults, users } from "../db/schema.js";
 import { HttpError, notFound } from "../lib/errors.js";
-import { announce, leave, MATCH_GAMES, matchView, MAX_PLAYERS, move, start } from "../lib/matches.js";
+import { announce, leave, MATCH_GAMES, matchView, MAX_PLAYERS, move, quickMatch, start } from "../lib/matches.js";
 import { notify } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { hiddenSet, peopleByIds } from "../lib/views.js";
@@ -63,17 +63,20 @@ export function gameRoutes() {
     });
   });
 
-  /** Ask people to play. You're seated first; the match starts when you start it, or when everyone has said yes. */
+  /**
+   * Ask people to play, or (with nobody) open a match to share as a link. You're seated first;
+   * it starts when you start it, or when everyone you asked has said yes.
+   */
   router.post("/matches", requireAuth, async (req, res) => {
     const me = currentUserId(req);
-    const body = z.object({ game: z.enum(MATCH_GAMES), people: z.array(z.string().uuid()).min(1).max(MAX_PLAYERS - 1) }).parse(req.body);
+    const body = z.object({ game: z.enum(MATCH_GAMES), people: z.array(z.string().uuid()).max(MAX_PLAYERS - 1).default([]) }).parse(req.body);
     const hour = key("matches", me, String(Math.floor(Date.now() / 3_600_000)));
     const n = await redis.incr(hour);
     if (n === 1) await redis.expire(hour, 3_600);
     if (n > 30) throw new HttpError(429, "too_many_matches", "That's a lot of requests. Give people a moment to answer.");
     const blocked = await hiddenSet(me);
     const people = [...(await peopleByIds(body.people.filter((p) => p !== me && !blocked.has(p)))).keys()];
-    if (!people.length) throw new HttpError(400, "no_players", "Pick someone to play with");
+    if (body.people.length && !people.length) throw new HttpError(400, "no_players", "Pick someone to play with");
     const match = await db.transaction(async (tx) => {
       const [m] = await tx.insert(gameMatches).values({ game: body.game, hostId: me }).returning();
       await tx.insert(gamePlayers).values([
@@ -82,10 +85,27 @@ export function gameRoutes() {
       ]);
       return m!;
     });
-    await notify(
-      people.map((userId) => ({ userId, actorId: me, kind: "game" as const, text: `wants to play ${NAMES[body.game]} with you`, target: { match: match.id } })),
-    );
+    if (people.length) {
+      await notify(
+        people.map((userId) => ({ userId, actorId: me, kind: "game" as const, text: `wants to play ${NAMES[body.game]} with you`, target: { match: match.id } })),
+      );
+    }
     res.status(201).json(await matchView(match, me));
+  });
+
+  /** Play anyone: pairs you with someone else looking for this game, or puts you first in line. */
+  router.post("/quick", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const { game } = z.object({ game: z.enum(MATCH_GAMES) }).parse(req.body);
+    const hour = key("quick", me, String(Math.floor(Date.now() / 3_600_000)));
+    const n = await redis.incr(hour);
+    if (n === 1) await redis.expire(hour, 3_600);
+    if (n > 60) throw new HttpError(429, "too_many_matches", "That's a lot of games. Take a break and come back soon.");
+    const { match, joinedHost } = await quickMatch(me, game, [...(await hiddenSet(me))]);
+    if (joinedHost) {
+      await notify({ userId: joinedHost, actorId: me, kind: "game", text: `joined your ${NAMES[game]} game`, target: { match: match.id } }, { title: `🎲 Found a player for ${NAMES[game]}`, body: "Your game is starting", group: `match-${match.id}` });
+    }
+    res.status(joinedHost ? 200 : 201).json(await matchView(match, me));
   });
 
   const matchFor = async (id: unknown, me: string) => {
@@ -103,8 +123,38 @@ export function gameRoutes() {
 
   router.get("/matches/:id", requireAuth, async (req, res) => {
     const me = currentUserId(req);
-    const { m } = await matchFor(req.params.id, me);
+    const matchId = parseId(req.params.id, "match");
+    const [m] = await db.select().from(gameMatches).where(eq(gameMatches.id, matchId));
+    if (!m) throw notFound("match");
+    const [p] = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.userId, me)));
+    // Someone with the link who isn't in it yet sees the waiting room and can join.
+    if (!p && (m.status !== "waiting" || (await hiddenSet(me)).has(m.hostId))) throw notFound("match");
     res.json(await matchView(m, me));
+  });
+
+  /** Joins a waiting match from its link. The host starts it when everyone they want is in. */
+  router.post("/matches/:id/join", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const matchId = parseId(req.params.id, "match");
+    const [m] = await db.select().from(gameMatches).where(eq(gameMatches.id, matchId));
+    if (!m || (await hiddenSet(me)).has(m.hostId)) throw notFound("match");
+    if (m.status !== "waiting") throw new HttpError(409, "not_waiting", m.status === "playing" ? "This match already started" : "This match has ended");
+    const joined = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.status, "joined")));
+    if (!joined.some((j) => j.userId === me)) {
+      if (joined.length >= MAX_PLAYERS) throw new HttpError(409, "full", "This match is full");
+      await db
+        .insert(gamePlayers)
+        .values({ matchId: m.id, userId: me, status: "joined", answeredAt: new Date() })
+        .onConflictDoUpdate({ target: [gamePlayers.matchId, gamePlayers.userId], set: { status: "joined", answeredAt: new Date() } });
+      // A quick match taken by link isn't up for grabs any more.
+      const [row] = await db.update(gameMatches).set({ version: m.version + 1, open: false }).where(eq(gameMatches.id, m.id)).returning();
+      await announce(row!);
+      await notify(
+        { userId: m.hostId, actorId: me, kind: "game", text: `joined your ${NAMES[m.game]} game`, target: { match: m.id } },
+        { title: `🎲 Someone joined your ${NAMES[m.game]} game`, body: "Start it when everyone's in", group: `match-${m.id}` },
+      );
+    }
+    res.json(await fresh(m.id, me));
   });
 
   router.post("/matches/:id/accept", requireAuth, async (req, res) => {

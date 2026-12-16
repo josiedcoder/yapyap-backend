@@ -453,11 +453,17 @@ export const gameMatches = pgTable(
     /** When the computer plays for whoever's turn it is. */
     turnDeadline: timestamp("turn_deadline", { withTimezone: true }),
     winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    /** Quick match: anyone looking for this game can take the empty seat (until it's taken). */
+    open: boolean("open").notNull().default(false),
     createdAt: createdAt(),
     startedAt: timestamp("started_at", { withTimezone: true }),
     endedAt: timestamp("ended_at", { withTimezone: true }),
   },
-  (t) => [index("game_matches_clock_idx").on(t.status, t.turnDeadline), index("game_matches_host_idx").on(t.hostId, t.createdAt)],
+  (t) => [
+    index("game_matches_clock_idx").on(t.status, t.turnDeadline),
+    index("game_matches_host_idx").on(t.hostId, t.createdAt),
+    index("game_matches_open_idx").on(t.game, t.status, t.open),
+  ],
 );
 
 export const matchPlayerStatus = pgEnum("match_player_status", ["invited", "joined", "declined", "left"]);

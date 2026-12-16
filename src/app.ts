@@ -22,6 +22,7 @@ import { discoverRoutes, storyRoutes } from "./routes/stories.js";
 import { meRoutes, reportRoutes, userRoutes } from "./routes/users.js";
 import { catalogRoutes, rankingRoutes, uploadRoutes, walletRoutes } from "./routes/wallet.js";
 import { gameRoutes } from "./routes/games.js";
+import { matchLinkPage } from "./routes/match-link.js";
 
 /** Builds the app. Connect Redis first: the rate limiters load their scripts here. */
 export function createApp() {
@@ -76,6 +77,9 @@ export function createApp() {
       redis: cache.status === "fulfilled" ? "ok" : "down",
     });
   });
+
+  // Invite links for online games: https so chat apps make them tappable.
+  app.get("/m/:id", (req, res, next) => void matchLinkPage(req, res).catch(next));
 
   const v1 = Router();
   v1.use("/app", appRoutes());
