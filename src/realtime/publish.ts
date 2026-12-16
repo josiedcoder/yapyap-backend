@@ -24,10 +24,21 @@ export const onlineKey = (userId: string) => key("online", userId);
 
 let emitter: Emitter | undefined;
 
+// The emitter calls publish() without awaiting it, so a Redis connection dropping mid-send
+// was an unhandled rejection, which stops the whole process. It only ever publishes, so
+// hand it a client whose publish can't fail loudly.
+const safeClient = {
+  publish: (channel: string, message: string | Buffer) =>
+    redis.publish(channel, message).catch((err: unknown) => {
+      logger.warn({ err, channel }, "couldn't publish a realtime event");
+      return 0;
+    }),
+};
+
 /** Sends an event to a room. Never throws: a missed push is caught up on reconnect. */
 export function publish(room: string, event: string, payload: unknown) {
   try {
-    emitter ??= new Emitter(redis, { key: SOCKET_CHANNEL_KEY });
+    emitter ??= new Emitter(safeClient, { key: SOCKET_CHANNEL_KEY });
     emitter.to(room).emit(event, payload);
   } catch (err) {
     logger.warn({ err, room, event }, "couldn't publish a realtime event");
