@@ -17,6 +17,8 @@ export const UPLOAD_KINDS = {
   house: { types: IMAGE, max: 15 * MB },
   chat: { types: IMAGE, max: 15 * MB },
   live: { types: IMAGE, max: 15 * MB },
+  /** Verification selfies: checked, then deleted. */
+  verify: { types: { "image/jpeg": "jpg" }, max: 15 * MB },
 } as const;
 export type UploadKind = keyof typeof UPLOAD_KINDS;
 

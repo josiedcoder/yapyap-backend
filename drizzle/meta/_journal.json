@@ -64,6 +64,13 @@
       "when": 1797427179891,
       "tag": "0008_premium_perks",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797433027204,
+      "tag": "0009_selfie_verification",
+      "breakpoints": true
     }
   ]
 }

@@ -11,6 +11,7 @@ import { claimUpload, isVideoKey } from "../lib/uploads.js";
 import { meView } from "../lib/me.js";
 import { isPremium } from "../lib/chats.js";
 import { grantMonthlyCoins, startBoost } from "../lib/premium.js";
+import { recheckPhoto, verifySelfies } from "../lib/verify.js";
 import { config } from "../config.js";
 import { notify } from "../lib/notify.js";
 import { PUSH_CATEGORIES } from "../lib/push.js";
@@ -51,6 +52,16 @@ export function meRoutes() {
   router.get("/", async (req, res) => {
     const me = currentUserId(req);
     await grantMonthlyCoins(me);
+    res.json(await meView(me));
+  });
+
+  /** Selfie verification: two selfies in, a blue tick out. */
+  router.post("/verification", async (req, res) => {
+    const me = currentUserId(req);
+    const body = z.object({ straight: z.string().min(1).max(300), turned: z.string().min(1).max(300) }).parse(req.body);
+    const straight = (await claimUpload(me, body.straight, ["verify"]))!;
+    const turned = (await claimUpload(me, body.turned, ["verify"]))!;
+    await verifySelfies(me, straight, turned);
     res.json(await meView(me));
   });
 
@@ -98,6 +109,7 @@ export function meRoutes() {
       const [taken] = await db.select({ id: users.id }).from(users).where(eq(users.handle, body.handle));
       if (taken && taken.id !== me) throw new HttpError(409, "handle_taken", "That username is taken");
     }
+    const [before] = await db.select({ photo: users.photo, avatar: users.avatar, verifiedAt: users.verifiedAt }).from(users).where(eq(users.id, me));
     const avatar = body.avatar ? await claimUpload(me, body.avatar, ["avatar"]) : body.avatar;
     let photo = body.photo ? await claimUpload(me, body.photo, ["photo", "avatar"]) : body.photo;
     let photos: string[] | undefined;
@@ -123,6 +135,11 @@ export function meRoutes() {
         ...(photos && { photos }),
       })
       .where(eq(users.id, me));
+    // A new face in the main photo or avatar loses the selfie tick.
+    if (before?.verifiedAt) {
+      if (photo !== undefined) await recheckPhoto(me, before.photo, photo);
+      if (avatar !== undefined) await recheckPhoto(me, before.avatar, avatar);
+    }
     res.json(await meView(me));
   });
 

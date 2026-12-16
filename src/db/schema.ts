@@ -48,6 +48,8 @@ export const users = pgTable(
     job: text("job"),
     languages: text("languages"),
     verified: boolean("verified").notNull().default(false),
+    /** When they passed the selfie check. Null for ticks given by hand (sample hosts). */
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
     /** Seeded sample people. */
     demo: boolean("demo").notNull().default(false),
     /** Seeded people: followers they "already had", added to real follows when shown. */

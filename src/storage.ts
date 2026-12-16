@@ -1,10 +1,10 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
-import { DeleteObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { config } from "./config.js";
 
@@ -167,6 +167,18 @@ export async function putObject(key: string, body: Uint8Array, contentType: stri
     return;
   }
   await s3!.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }));
+}
+
+/** A stored file's bytes (or, for a full URL, what it serves). */
+export async function getObject(value: string): Promise<Uint8Array> {
+  if (!isObjectKey(value)) {
+    const res = await fetch(value);
+    if (!res.ok) throw new Error(`fetch ${res.status}`);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  if (disk) return new Uint8Array(await readFile(diskPath(value)));
+  const out = await s3!.send(new GetObjectCommand({ Bucket: bucket, Key: value }));
+  return out.Body!.transformToByteArray();
 }
 
 export async function deleteObject(key: string) {
