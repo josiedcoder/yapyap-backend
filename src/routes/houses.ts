@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
@@ -107,6 +107,10 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
         online: c?.online ?? 0,
         joined,
         requested: m?.status === "requested",
+        /** A no from the host counts for a week; after that you can ask again. */
+        declined: declinedRecently(m),
+        /** When you asked, or when they said no. */
+        requestedAt: m?.status === "requested" || declinedRecently(m) ? m!.createdAt.toISOString() : null,
         expired: m?.status === "member" && !!m.until && m.until < new Date(),
         until: m?.until?.toISOString() ?? null,
         unread: joined ? (unread.find((u) => u.houseId === r.id)?.n ?? 0) : 0,
@@ -118,12 +122,19 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
     });
 }
 
+/** How long a host's no stands before the person can ask again. */
+const DECLINE_DAYS = 7;
+
+function declinedRecently(m: { status: string; createdAt: Date } | null | undefined) {
+  return m?.status === "declined" && m.createdAt > new Date(Date.now() - DECLINE_DAYS * 86400000);
+}
+
 /** Home shows at least this many houses: live ones, topped up with popular ones. */
 const HOME_HOUSES = 8;
 
 /** Hidden houses show in lists and search only for their host and members. */
-export function listable(h: { hidden: boolean; joined: boolean; isHost: boolean }) {
-  return !h.hidden || h.joined || h.isHost;
+export function listable(h: { hidden: boolean; joined: boolean; isHost: boolean; requested?: boolean; declined?: boolean }) {
+  return !h.hidden || h.joined || h.isHost || !!h.requested || !!h.declined;
 }
 
 async function postViews(rows: PostRow[], viewer?: string) {
@@ -165,11 +176,20 @@ export function houseRoutes() {
 
   router.get("/", async (req, res) => {
     const viewer = req.userId;
-    const rows = await db.select().from(houses).orderBy(desc(houses.baseMembers)).limit(100);
+    const top = await db.select().from(houses).orderBy(desc(houses.baseMembers)).limit(100);
+    // Your own houses and requests always come back, even outside the top 100.
+    const yours = viewer
+      ? await db
+          .select()
+          .from(houses)
+          .where(or(eq(houses.hostId, viewer), sql`${houses.id} in (select house_id from house_members where user_id = ${viewer})`))
+      : [];
+    const rows = [...top, ...yours.filter((y) => !top.some((t) => t.id === y.id))];
     const views = (await houseViews(rows, viewer)).filter(listable);
     res.json({
       mine: views.filter((h) => h.joined || h.isHost).sort((a, b) => b.unread - a.unread),
-      discover: views.filter((h) => !h.joined && !h.isHost),
+      requests: views.filter((h) => h.requested || h.declined).sort((a, b) => Number(b.requested) - Number(a.requested)),
+      discover: views.filter((h) => !h.joined && !h.isHost && !h.requested && !h.declined),
     });
   });
 
@@ -279,7 +299,14 @@ export function houseRoutes() {
     const m = await membership(house.id, me);
     if (m?.status === "member") return void res.json({ status: "member" });
     if (house.access === "private") {
-      await db.insert(houseMembers).values({ houseId: house.id, userId: me, status: "requested" }).onConflictDoNothing();
+      if (m?.status === "requested") return void res.json({ status: "requested" });
+      if (declinedRecently(m)) {
+        throw new HttpError(409, "declined_recently", `${house.name} said no to your request. You can ask again a week after.`);
+      }
+      await db
+        .insert(houseMembers)
+        .values({ houseId: house.id, userId: me, status: "requested" })
+        .onConflictDoUpdate({ target: [houseMembers.houseId, houseMembers.userId], set: { status: "requested", createdAt: new Date() } });
       await notify({ userId: house.hostId, actorId: me, kind: "house", text: `asked to join ${house.name}`, target: { house: house.slug } }, { title: "🏠 Someone wants in" });
       return void res.json({ status: "requested" });
     }
@@ -310,7 +337,10 @@ export function houseRoutes() {
   router.delete("/:id/join", requireAuth, async (req, res) => {
     const house = await houseOr404(req.params.id);
     if (house.hostId === currentUserId(req)) throw new HttpError(400, "host", "Hosts can't leave their own house");
-    await db.delete(houseMembers).where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.userId, currentUserId(req))));
+    // A recent no stays on record, so withdrawing can't be used to skip the week's wait.
+    await db
+      .delete(houseMembers)
+      .where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.userId, currentUserId(req)), ne(houseMembers.status, "declined")));
     res.json({ status: null });
   });
 
@@ -322,7 +352,9 @@ export function houseRoutes() {
       await db.update(houseMembers).set({ status: "member" }).where(where);
       await notify({ userId: String(req.params.userId), actorId: house.hostId, kind: "house", text: `let you into ${house.name}`, target: { house: house.slug } }, { title: `🏠 You're in ${house.name}` });
     } else {
-      await db.delete(houseMembers).where(where);
+      // Kept as "declined" so they can see the answer instead of waiting forever.
+      await db.update(houseMembers).set({ status: "declined", createdAt: new Date() }).where(where);
+      await notify({ userId: String(req.params.userId), actorId: house.hostId, kind: "house", text: `didn't accept your request to join ${house.name}`, target: { house: house.slug } }, false);
     }
     res.json({ ok: true });
   });

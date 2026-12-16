@@ -143,8 +143,11 @@ export const houseMembers = pgTable(
   {
     houseId: uuid("house_id").notNull().references(() => houses.id, { onDelete: "cascade" }),
     userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-    /** requested: asked to join a private house. */
-    status: text("status", { enum: ["member", "requested"] }).notNull().default("member"),
+    /**
+     * requested: asked to join a private house. declined: the host said no; kept so the person
+     * sees it, and they can ask again a week later (createdAt is when it was declined).
+     */
+    status: text("status", { enum: ["member", "requested", "declined"] }).notNull().default("member"),
     /** Paid houses: membership runs out. */
     until: timestamp("until", { withTimezone: true }),
     lastReadAt: timestamp("last_read_at", { withTimezone: true }).notNull().defaultNow(),
