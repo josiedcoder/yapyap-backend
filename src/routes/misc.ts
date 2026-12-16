@@ -9,7 +9,7 @@ import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { mediaUrl } from "../storage.js";
 import { unreadMessages } from "./conversations.js";
 import { eventViews, myTickets } from "./events.js";
-import { houseViews, listable } from "./houses.js";
+import { houseViews, listable, unreadHouseMessages } from "./houses.js";
 import { liveViews } from "./lives.js";
 
 export function notificationRoutes() {
@@ -55,7 +55,7 @@ export function badgeRoutes() {
       .select({ n: sql<number>`count(*)::int` })
       .from(notifications)
       .where(and(eq(notifications.userId, me), isNull(notifications.readAt)));
-    res.json({ notifications: n?.n ?? 0, messages: await unreadMessages(me) });
+    res.json({ notifications: n?.n ?? 0, messages: await unreadMessages(me), houses: await unreadHouseMessages(me) });
   });
   return router;
 }

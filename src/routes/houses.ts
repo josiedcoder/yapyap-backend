@@ -6,6 +6,8 @@ import { houseMembers, housePosts, houses, lives, pollVotes, users } from "../db
 import { HttpError, notFound } from "../lib/errors.js";
 import { clockTime, compact } from "../lib/format.js";
 import { notify } from "../lib/notify.js";
+import { sendPush } from "../lib/push.js";
+import { logger } from "../logger.js";
 import { claimUpload } from "../lib/uploads.js";
 import { hiddenSet, peopleByIds } from "../lib/views.js";
 import { liveViews } from "./lives.js";
@@ -69,11 +71,28 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
         .where(and(inArray(housePosts.houseId, ids), gt(housePosts.createdAt, houseMembers.lastReadAt), sql`${housePosts.userId} is distinct from ${viewer}`))
         .groupBy(housePosts.houseId)
     : [];
+  // The latest two unread messages of each house with some, shown on its card in Houses.
+  const unreadIds = unread.filter((u) => u.n > 0).map((u) => u.houseId);
+  const ranked = db
+    .select({
+      houseId: housePosts.houseId,
+      userId: housePosts.userId,
+      kind: housePosts.kind,
+      text: housePosts.text,
+      question: housePosts.question,
+      at: housePosts.createdAt,
+      rn: sql<number>`row_number() over (partition by ${housePosts.houseId} order by ${housePosts.createdAt} desc)`.as("rn"),
+    })
+    .from(housePosts)
+    .innerJoin(houseMembers, and(eq(houseMembers.houseId, housePosts.houseId), eq(houseMembers.userId, viewer ?? "")))
+    .where(and(inArray(housePosts.houseId, unreadIds.length ? unreadIds : [""]), gt(housePosts.createdAt, houseMembers.lastReadAt), sql`${housePosts.userId} is distinct from ${viewer}`, ne(housePosts.kind, "system")))
+    .as("ranked");
+  const previews = viewer && unreadIds.length ? await db.select().from(ranked).where(sql`${ranked.rn} <= 2`) : [];
   const liveRows = await db
     .select({ id: lives.id, houseId: lives.houseId })
     .from(lives)
     .where(and(inArray(lives.houseId, ids), eq(lives.status, "live")));
-  const people = await peopleByIds([...rows.map((r) => r.hostId), ...counts.flatMap((c) => c.faces), ...last.map((l) => l.post.userId ?? "")]);
+  const people = await peopleByIds([...rows.map((r) => r.hostId), ...counts.flatMap((c) => c.faces), ...last.map((l) => l.post.userId ?? ""), ...previews.map((p) => p.userId ?? "")]);
   return rows
     .filter((r) => people.has(r.hostId))
     .map((r) => {
@@ -114,12 +133,101 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
         expired: m?.status === "member" && !!m.until && m.until < new Date(),
         until: m?.until?.toISOString() ?? null,
         unread: joined ? (unread.find((u) => u.houseId === r.id)?.n ?? 0) : 0,
+        /** Members who muted it get no pushes, and it stays out of the Houses tab's count. */
+        muted: joined && !!m?.muted,
         last: lastText,
+        lastAt: l?.createdAt.toISOString() ?? null,
+        lastBy: l?.kind !== "system" && author ? author : null,
+        /** Up to two of your unread messages, oldest first. */
+        unreadPreview: previews
+          .filter((p) => p.houseId === r.id && p.userId && people.has(p.userId))
+          .sort((a, b) => a.at.getTime() - b.at.getTime())
+          .map((p) => ({
+            by: people.get(p.userId!)!,
+            text: p.kind === "poll" ? `📊 Poll: ${p.question}` : p.kind === "photo" ? `📷 Photo${p.text ? `: ${p.text}` : ""}` : (p.text ?? ""),
+            at: p.at.toISOString(),
+          })),
         tags: r.tags,
         isHost: viewer === r.hostId,
         liveId: liveRows.find((x) => x.houseId === r.id)?.id ?? null,
       };
     });
+}
+
+/** Unread house messages across your houses, for the Houses tab's badge. Muted houses don't count. */
+export async function unreadHouseMessages(userId: string) {
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(housePosts)
+    .innerJoin(houseMembers, and(eq(houseMembers.houseId, housePosts.houseId), eq(houseMembers.userId, userId)))
+    .where(
+      and(
+        eq(houseMembers.status, "member"),
+        eq(houseMembers.muted, false),
+        activeMember,
+        gt(housePosts.createdAt, houseMembers.lastReadAt),
+        sql`${housePosts.userId} is distinct from ${userId}`,
+      ),
+    );
+  return row?.n ?? 0;
+}
+
+/** Someone reading the chat right now (it marks itself read as messages arrive) gets no push. */
+const READING_SECONDS = 45;
+/** While a house stays unread, at most one push per this many minutes. */
+const NOTIFY_EVERY_MINUTES = 10;
+
+/**
+ * Tells a house's members about a new post: their open apps refresh the unread counts, and their
+ * phones get a push, one per house until they've read it (or one per 10 minutes while it waits).
+ * Muted members and anyone reading the chat right now get no push. Never throws.
+ */
+async function tellMembers(house: HouseRow, post: PostRow, authorName: string) {
+  try {
+    const members = await db
+      .select({ id: houseMembers.userId, muted: houseMembers.muted, lastReadAt: houseMembers.lastReadAt, notifiedAt: houseMembers.notifiedAt })
+      .from(houseMembers)
+      .where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.status, "member"), activeMember, ne(houseMembers.userId, post.userId ?? house.hostId)));
+    if (!members.length) return;
+    publish(
+      members.map((m) => rooms.user(m.id)),
+      "house:unread",
+      { houseId: house.slug },
+    );
+    const now = Date.now();
+    const due = members
+      .filter((m) => !m.muted && m.lastReadAt.getTime() < now - READING_SECONDS * 1000)
+      .filter((m) => !m.notifiedAt || m.notifiedAt <= m.lastReadAt || m.notifiedAt.getTime() < now - NOTIFY_EVERY_MINUTES * 60000)
+      .map((m) => m.id);
+    // Polls also go in the bell, so a vote isn't missed when the push was held back.
+    if (post.kind === "poll") {
+      await notify(
+        members.map((m) => ({ userId: m.id, actorId: post.userId, kind: "house" as const, text: `started a poll in ${house.name}: ${post.question}`, target: { house: house.slug } })),
+        false,
+      );
+    }
+    if (!due.length) return;
+    await db
+      .update(houseMembers)
+      .set({ notifiedAt: new Date() })
+      .where(and(eq(houseMembers.houseId, house.id), inArray(houseMembers.userId, due)));
+    const body =
+      post.kind === "poll"
+        ? `📊 ${authorName} started a poll: ${post.question}`
+        : post.kind === "photo"
+          ? `📷 ${authorName} sent a photo${post.text ? `: ${post.text}` : ""}`
+          : `${authorName}: ${post.text ?? ""}`;
+    await sendPush(due, {
+      title: `🏠 ${house.name}`,
+      body: body.slice(0, 180),
+      category: "houses",
+      target: { house: house.slug },
+      from: post.userId,
+      group: `house-${house.slug}`,
+    });
+  } catch (err) {
+    logger.warn({ err, house: house.slug }, "couldn't tell house members about a post");
+  }
 }
 
 /** How long a host's no stands before the person can ask again. */
@@ -187,7 +295,10 @@ export function houseRoutes() {
     const rows = [...top, ...yours.filter((y) => !top.some((t) => t.id === y.id))];
     const views = (await houseViews(rows, viewer)).filter(listable);
     res.json({
-      mine: views.filter((h) => h.joined || h.isHost).sort((a, b) => b.unread - a.unread),
+      // Like an inbox: live houses first, then the latest message.
+      mine: views
+        .filter((h) => h.joined || h.isHost)
+        .sort((a, b) => Number(!!b.liveId) - Number(!!a.liveId) || (b.lastAt ?? "").localeCompare(a.lastAt ?? "")),
       requests: views.filter((h) => h.requested || h.declined).sort((a, b) => Number(b.requested) - Number(a.requested)),
       discover: views.filter((h) => !h.joined && !h.isHost && !h.requested && !h.declined),
     });
@@ -365,10 +476,35 @@ export function houseRoutes() {
     const canRead = house.access === "free" || m?.status === "member" || req.userId === house.hostId;
     if (!canRead) return void res.json({ posts: [], locked: true });
     const rows = await db.select().from(housePosts).where(eq(housePosts.houseId, house.id)).orderBy(desc(housePosts.createdAt)).limit(100);
+    // Where you'd read up to before opening it: the app draws a "New messages" line there.
+    const readUpTo = m?.status === "member" ? m.lastReadAt.toISOString() : null;
     if (m?.status === "member") {
       await db.update(houseMembers).set({ lastReadAt: sql`now()` }).where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.userId, req.userId!)));
     }
-    res.json({ posts: await postViews(rows.reverse(), req.userId), locked: false });
+    res.json({ posts: await postViews(rows.reverse(), req.userId), locked: false, readUpTo });
+  });
+
+  /** The chat is open and new messages came in: they're read. */
+  router.post("/:id/read", requireAuth, async (req, res) => {
+    const house = await houseOr404(req.params.id);
+    await db
+      .update(houseMembers)
+      .set({ lastReadAt: sql`now()` })
+      .where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.userId, currentUserId(req)), eq(houseMembers.status, "member")));
+    res.json({ ok: true });
+  });
+
+  /** Mutes or unmutes a house's new-message pushes for yourself. */
+  router.post("/:id/mute", requireAuth, async (req, res) => {
+    const house = await houseOr404(req.params.id);
+    const { muted } = z.object({ muted: z.boolean() }).parse(req.body);
+    const [row] = await db
+      .update(houseMembers)
+      .set({ muted })
+      .where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.userId, currentUserId(req)), eq(houseMembers.status, "member")))
+      .returning({ muted: houseMembers.muted });
+    if (!row) throw new HttpError(403, "not_member", "Join the house first");
+    res.json({ muted: row.muted });
   });
 
   router.post("/:id/posts", requireAuth, async (req, res) => {
@@ -402,7 +538,11 @@ export function houseRoutes() {
     const [post] = await db.insert(housePosts).values(values).returning();
     const [view] = await postViews([post!], me);
     publish(rooms.house(house.id), "house:post", { houseId: house.slug, post: { ...view, mine: false } });
+    // Posting means you've read everything up to here.
+    await db.update(houseMembers).set({ lastReadAt: sql`now()` }).where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.userId, me)));
     res.status(201).json(view);
+    const author = (view as { by?: { name?: string } | null }).by?.name ?? "Someone";
+    void tellMembers(house, post!, author);
   });
 
   router.post("/:id/posts/:postId/vote", requireAuth, async (req, res) => {

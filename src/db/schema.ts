@@ -151,6 +151,10 @@ export const houseMembers = pgTable(
     /** Paid houses: membership runs out. */
     until: timestamp("until", { withTimezone: true }),
     lastReadAt: timestamp("last_read_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Muted: no pushes for new messages, and the house leaves the Houses tab's unread count. */
+    muted: boolean("muted").notNull().default(false),
+    /** The last push about new messages, so a busy house sends one until it's read (or one per 10 minutes). */
+    notifiedAt: timestamp("notified_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [primaryKey({ columns: [t.houseId, t.userId] }), index("house_members_user_idx").on(t.userId)],

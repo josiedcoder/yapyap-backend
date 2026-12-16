@@ -35,8 +35,8 @@ const safeClient = {
     }),
 };
 
-/** Sends an event to a room. Never throws: a missed push is caught up on reconnect. */
-export function publish(room: string, event: string, payload: unknown) {
+/** Sends an event to a room (or several at once). Never throws: a missed push is caught up on reconnect. */
+export function publish(room: string | string[], event: string, payload: unknown) {
   try {
     emitter ??= new Emitter(safeClient, { key: SOCKET_CHANNEL_KEY });
     emitter.to(room).emit(event, payload);
