@@ -57,6 +57,13 @@
       "when": 1797426291248,
       "tag": "0007_chat_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797427179891,
+      "tag": "0008_premium_perks",
+      "breakpoints": true
     }
   ]
 }

@@ -16,6 +16,8 @@ export type Person = {
   avatar: string | null;
   photo: string | null;
   verified: boolean;
+  /** YapLive Premium: a crown by the name, a gold name in lives. */
+  premium: boolean;
   city: string | null;
   country: string | null;
   /** The area they're in, e.g. Wuse. Null for people hidden from Discover. */
@@ -46,6 +48,7 @@ export function toPerson(row: UserRow, followers = 0): Person {
     avatar: mediaUrl(row.avatar),
     photo: mediaUrl(row.photo ?? row.avatar),
     verified: row.verified,
+    premium: !!row.premiumUntil && row.premiumUntil > new Date(),
     city: row.city,
     country: row.country,
     town: row.discoverable ? row.town : null,

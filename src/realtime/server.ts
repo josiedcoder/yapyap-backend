@@ -6,7 +6,8 @@ import { db } from "../db/client.js";
 import { lives, users } from "../db/schema.js";
 import { verifyAccessToken } from "../lib/tokens.js";
 import { logger } from "../logger.js";
-import { redis } from "../redis.js";
+import { key, redis } from "../redis.js";
+import { peopleByIds } from "../lib/views.js";
 import { publish, rooms, SOCKET_CHANNEL_KEY } from "./publish.js";
 
 // Socket.IO, WebSocket transport only. Anyone may connect, so guests see live chat and
@@ -14,7 +15,7 @@ import { publish, rooms, SOCKET_CHANNEL_KEY } from "./publish.js";
 // room for messages, notifications and wallet changes.
 //
 // Sent by the app: live:join, live:leave, house:join, house:leave, typing { to }.
-// Pushed to the app: live:message, live:gift, live:viewers, live:stage, live:ended,
+// Pushed to the app: live:message, live:entrance, live:gift, live:viewers, live:stage, live:ended,
 // house:post, house:poll, message, conversation:read, typing, notification, wallet,
 // stage:invited.
 
@@ -76,6 +77,18 @@ export async function attachRealtime(httpServer: HttpServer) {
     publish(rooms.live(liveId), "live:viewers", { liveId, viewers: real });
   }
 
+  /** Premium members arrive with a gold entrance, at most once every 10 minutes per live. */
+  async function announceEntrance(liveId: string, userId: string) {
+    const [u] = await db.select({ premiumUntil: users.premiumUntil }).from(users).where(eq(users.id, userId));
+    if (!u?.premiumUntil || u.premiumUntil <= new Date()) return;
+    const [live] = await db.select({ hostId: lives.hostId, status: lives.status }).from(lives).where(eq(lives.id, liveId));
+    if (!live || live.status !== "live" || live.hostId === userId) return;
+    const first = await redis.set(key("entrance", liveId, userId), "1", { NX: true, EX: 600 });
+    if (!first) return;
+    const user = (await peopleByIds([userId])).get(userId);
+    if (user) publish(rooms.live(liveId), "live:entrance", { liveId, user });
+  }
+
   function onConnection(socket: Socket<Record<string, never>, Record<string, never>, Record<string, never>, Data>) {
     const { userId } = socket.data;
     if (userId) void socket.join(rooms.user(userId));
@@ -87,6 +100,7 @@ export async function attachRealtime(httpServer: HttpServer) {
         socket.data.lives.add(liveId);
         await socket.join(rooms.live(liveId));
         await countViewers(liveId);
+        if (userId) await announceEntrance(liveId, userId);
       }),
     );
     socket.on(

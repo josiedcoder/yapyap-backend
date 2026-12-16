@@ -5,7 +5,8 @@ import { db } from "../db/client.js";
 import { blocks, conversations, follows, messages, users } from "../db/schema.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { ago, clockTime } from "../lib/format.js";
-import { giftById } from "../lib/gifts.js";
+import { giftById, isPremiumGift } from "../lib/gifts.js";
+import { requirePremium } from "../lib/premium.js";
 import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
@@ -95,7 +96,7 @@ async function listFor(me: string, kind: "inbox" | "requests") {
     )
     .groupBy(messages.conversationId);
   const people = await peopleByIds(rows.map((r) => other(r, me)));
-  return rows
+  const list = rows
     .map((c) => {
       const last = lasts.find((l) => l.m.conversationId === c.id)?.m;
       if (!last) return null;
@@ -113,7 +114,9 @@ async function listFor(me: string, kind: "inbox" | "requests") {
         accepted: c.accepted,
       };
     })
-    .filter(Boolean);
+    .filter((c) => c !== null);
+  // Requests from Premium members come first, newest first within each.
+  return kind === "requests" ? [...list].sort((x, y) => Number(y.person.premium) - Number(x.person.premium)) : list;
 }
 
 export function conversationRoutes() {
@@ -178,6 +181,7 @@ export function conversationRoutes() {
       .parse(req.body);
     const gift = body.giftId ? giftById(body.giftId) : null;
     if (body.giftId && !gift) throw new HttpError(400, "bad_gift", "That gift doesn't exist");
+    if (gift && isPremiumGift(gift)) await requirePremium(me);
     // Whoever writes first is the one starting the chat (opening the screen doesn't count).
     if (c.startedBy !== me && !c.unlockedAt) {
       const [any] = await db.select({ id: messages.id }).from(messages).where(eq(messages.conversationId, c.id)).limit(1);

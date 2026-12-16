@@ -2,6 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { freeChatsUsed } from "./chats.js";
+import { boostOf } from "./premium.js";
 import { follows, users } from "../db/schema.js";
 import { mediaUrl } from "../storage.js";
 import { HttpError } from "./errors.js";
@@ -38,6 +39,7 @@ export async function meView(userId: string) {
     giftToMessage: null,
     premium: !!u.premiumUntil && u.premiumUntil > new Date(),
     premiumUntil: u.premiumUntil?.toISOString() ?? null,
+    boost: boostOf(u.boostUntil),
     chats: { freePerMonth: config.FREE_CHATS_PER_MONTH, freeLeft: Math.max(0, config.FREE_CHATS_PER_MONTH - (await freeChatsUsed(u.id))), price: config.CHAT_UNLOCK_COINS },
     profileDone: u.profileDone,
     followingCount: row.following,

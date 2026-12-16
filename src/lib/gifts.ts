@@ -14,12 +14,19 @@ export const GIFTS = [
   { id: "lion", name: "King Lion", coins: 2999 },
   { id: "jet", name: "Private Jet", coins: 4999 },
   { id: "palace", name: "Gold Palace", coins: 9999 },
+  // Only Premium members can send these.
+  { id: "goldheart", name: "Golden Heart", coins: 25, premium: true },
+  { id: "diamond", name: "Diamond", coins: 99, premium: true },
 ] as const;
 
 export type GiftId = (typeof GIFTS)[number]["id"];
 
 export function giftById(id: string) {
   return GIFTS.find((gift) => gift.id === id);
+}
+
+export function isPremiumGift(gift: (typeof GIFTS)[number]) {
+  return "premium" in gift && gift.premium;
 }
 
 /** Coin packs. Prices are what the stores will charge once in-app purchase is on. */

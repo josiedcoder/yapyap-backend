@@ -64,6 +64,10 @@ export const users = pgTable(
     giftToMessage: integer("gift_to_message"),
     /** Premium (unlimited chats and more) until then; null or past = not Premium. */
     premiumUntil: timestamp("premium_until", { withTimezone: true }),
+    /** When this month's Premium coins were given; once a month. */
+    premiumCoinsAt: timestamp("premium_coins_at", { withTimezone: true }),
+    /** Premium Discover boost: shown first until then. One a week. */
+    boostUntil: timestamp("boost_until", { withTimezone: true }),
     /** Finished the profile step after signing up. */
     profileDone: boolean("profile_done").notNull().default(false),
     onlineUntil: timestamp("online_until", { withTimezone: true }),

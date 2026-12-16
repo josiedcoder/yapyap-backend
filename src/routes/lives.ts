@@ -8,7 +8,8 @@ import { follows, giftSends, houseMembers, houses, liveMessages, liveStage, live
 import { callsService } from "../lib/calls-service.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { compact } from "../lib/format.js";
-import { giftById, GOLD_VALUE_NGN } from "../lib/gifts.js";
+import { giftById, GOLD_VALUE_NGN, isPremiumGift } from "../lib/gifts.js";
+import { requirePremium } from "../lib/premium.js";
 import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
@@ -355,6 +356,7 @@ export function liveRoutes() {
       .parse(req.body);
     const gift = giftById(body.giftId);
     if (!gift) throw new HttpError(400, "bad_gift", "That gift doesn't exist");
+    if (isPremiumGift(gift)) await requirePremium(me);
     let toId = live.hostId;
     if (body.to && body.to !== live.hostId) {
       const [seat] = await db

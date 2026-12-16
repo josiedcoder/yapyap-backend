@@ -74,6 +74,11 @@ const schema = z.object({
   CHAT_UNLOCK_COINS: z.coerce.number().int().positive().default(30),
   /** Shown on the paywall; the real price comes from the App Store / Play once Premium is on sale. */
   PREMIUM_PRICE_LABEL: z.string().default("$4.99/month"),
+  /** Coins Premium members get each month. */
+  PREMIUM_MONTHLY_COINS: z.coerce.number().int().min(0).default(100),
+  /** A Discover boost lasts this long, once every BOOST_EVERY_DAYS. */
+  BOOST_MINUTES: z.coerce.number().int().positive().default(30),
+  BOOST_EVERY_DAYS: z.coerce.number().int().positive().default(7),
 
   /**
    * Force update: app versions below these see a full-screen "Update YapLive" screen they

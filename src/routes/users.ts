@@ -9,6 +9,9 @@ import { HttpError, notFound } from "../lib/errors.js";
 import { compact } from "../lib/format.js";
 import { claimUpload, isVideoKey } from "../lib/uploads.js";
 import { meView } from "../lib/me.js";
+import { isPremium } from "../lib/chats.js";
+import { grantMonthlyCoins, startBoost } from "../lib/premium.js";
+import { config } from "../config.js";
 import { notify } from "../lib/notify.js";
 import { PUSH_CATEGORIES } from "../lib/push.js";
 import { countryCode, handleSchema } from "../lib/params.js";
@@ -46,7 +49,26 @@ export function meRoutes() {
   router.use(requireAuth);
 
   router.get("/", async (req, res) => {
-    res.json(await meView(currentUserId(req)));
+    const me = currentUserId(req);
+    await grantMonthlyCoins(me);
+    res.json(await meView(me));
+  });
+
+  /** Premium's weekly Discover boost. */
+  router.post("/boost", async (req, res) => {
+    res.json({ boost: await startBoost(currentUserId(req)) });
+  });
+
+  /** Free Premium for 30 days while test top-ups are on, until the stores sell it. */
+  router.post("/premium/test", async (req, res) => {
+    if (config.TEST_TOPUP !== "on") throw new HttpError(403, "premium_off", "Premium isn't on sale yet");
+    const me = currentUserId(req);
+    await db
+      .update(users)
+      .set({ premiumUntil: sql`greatest(coalesce(${users.premiumUntil}, now()), now()) + interval '30 days'` })
+      .where(eq(users.id, me));
+    await grantMonthlyCoins(me);
+    res.json(await meView(me));
   });
 
   router.patch("/", async (req, res) => {
@@ -157,6 +179,18 @@ export function meRoutes() {
 
   router.get("/visitors", async (req, res) => {
     const me = currentUserId(req);
+    // Without Premium: how many, never who.
+    if (!(await isPremium(me))) {
+      const [n] = await db
+        .select({
+          all: sql<number>`count(*)::int`,
+          week: sql<number>`(count(*) filter (where ${profileVisits.at} > now() - interval '7 days'))::int`,
+          lives: sql<number>`(count(*) filter (where ${profileVisits.via} = 'live'))::int`,
+        })
+        .from(profileVisits)
+        .where(eq(profileVisits.userId, me));
+      return void res.json({ locked: true, counts: { all: n?.all ?? 0, week: n?.week ?? 0, lives: n?.lives ?? 0 }, visitors: [] });
+    }
     const rows = await db
       .select()
       .from(profileVisits)
@@ -165,6 +199,7 @@ export function meRoutes() {
       .limit(100);
     const people = await peopleByIds(rows.map((r) => r.visitorId));
     res.json({
+      locked: false,
       visitors: rows
         .filter((r) => people.has(r.visitorId))
         .map((r) => ({ person: people.get(r.visitorId)!, at: r.at.toISOString(), via: r.via })),

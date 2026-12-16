@@ -1,9 +1,11 @@
-import { and, desc, eq, gt, inArray, isNotNull, ne, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
 import { stories, storyViews, users } from "../db/schema.js";
 import { notFound } from "../lib/errors.js";
+import { isPremium } from "../lib/chats.js";
+import { premiumRequired } from "../lib/premium.js";
 import { ago } from "../lib/format.js";
 import { countryCode, parseId } from "../lib/params.js";
 import { claimUpload, isVideoKey } from "../lib/uploads.js";
@@ -122,6 +124,8 @@ export function storyRoutes() {
 }
 
 const PEOPLE_PAGE = 30;
+/** Premium members on a Discover boost come first. */
+const boostedFirst = desc(sql`coalesce(${users.boostUntil} > now(), false)`);
 
 export function discoverRoutes() {
   const router = Router();
@@ -148,7 +152,7 @@ export function discoverRoutes() {
       .select({ id: users.id })
       .from(users)
       .where(and(users.discoverable, ofGender(wants), sql`lower(${users.city}) = lower(${city})`, viewer ? ne(users.id, viewer) : undefined))
-      .orderBy(desc(sql`coalesce(lower(${users.town}) = lower(${place.town}::text), false)`), desc(followerCount), users.id)
+      .orderBy(boostedFirst, desc(sql`coalesce(lower(${users.town}) = lower(${place.town}::text), false)`), desc(followerCount), users.id)
       .limit(40);
     const people = await peopleByIds(rows.map((n) => n.id));
     res.json({
@@ -185,14 +189,18 @@ export function discoverRoutes() {
   /** Everyone who lets themselves be found: your town first, then your city, then the most followed. */
   router.get("/people", async (req, res) => {
     const viewer = req.userId;
-    const { offset, country, city, show } = z
+    const { offset, country, city, show, online, verified } = z
       .object({
         show: showSchema,
+        // Premium filters.
+        online: z.enum(["1"]).optional(),
+        verified: z.enum(["1"]).optional(),
         offset: z.coerce.number().int().min(0).max(100_000).default(0),
         country: countryCode.optional(),
         city: z.string().trim().min(1).max(60).optional(),
       })
       .parse(req.query);
+    if ((online || verified) && !(viewer && (await isPremium(viewer)))) throw premiumRequired();
     const [hidden, place] = await Promise.all([hiddenSet(viewer), placeOf(viewer)]);
     const rows = await db
       .select({ id: users.id })
@@ -205,9 +213,12 @@ export function discoverRoutes() {
           hidden.size ? notInArray(users.id, [...hidden]) : undefined,
           country ? eq(users.country, country) : undefined,
           city ? sql`lower(${users.city}) = lower(${city})` : undefined,
+          online ? or(users.demo, gt(users.onlineUntil, sql`now()`)) : undefined,
+          verified ? eq(users.verified, true) : undefined,
         ),
       )
       .orderBy(
+        boostedFirst,
         desc(sql`coalesce(lower(${users.town}) = lower(${place.town}::text) and lower(${users.city}) = lower(${place.city}::text), false)`),
         desc(sql`coalesce(lower(${users.city}) = lower(${place.city}::text), false)`),
         desc(sql`(${users.photo} is not null or ${users.avatar} is not null)`),

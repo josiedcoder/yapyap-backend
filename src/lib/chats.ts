@@ -11,7 +11,7 @@ import { conversations, messages, users } from "../db/schema.js";
 type ConvRow = typeof conversations.$inferSelect;
 
 /** The start of this month in Lagos, as a timestamp. */
-const monthStart = sql`(date_trunc('month', now() at time zone 'Africa/Lagos') at time zone 'Africa/Lagos')`;
+export const monthStart = sql`(date_trunc('month', now() at time zone 'Africa/Lagos') at time zone 'Africa/Lagos')`;
 
 export async function isPremium(userId: string) {
   const [u] = await db.select({ until: users.premiumUntil }).from(users).where(eq(users.id, userId));
