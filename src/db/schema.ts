@@ -60,8 +60,10 @@ export const users = pgTable(
     starsTotal: integer("stars_total").notNull().default(0),
     /** Coins ever spent on gifts, tickets and houses: the "wealth" score. */
     coinsSpent: integer("coins_spent").notNull().default(0),
-    /** Strangers must send a gift worth this many coins to start a chat. */
+    /** No longer used (chats aren't gated by gifts since 2026-12-16); kept so no data is dropped. */
     giftToMessage: integer("gift_to_message"),
+    /** Premium (unlimited chats and more) until then; null or past = not Premium. */
+    premiumUntil: timestamp("premium_until", { withTimezone: true }),
     /** Finished the profile step after signing up. */
     profileDone: boolean("profile_done").notNull().default(false),
     onlineUntil: timestamp("online_until", { withTimezone: true }),
@@ -327,9 +329,15 @@ export const conversations = pgTable(
     aReadAt: timestamp("a_read_at", { withTimezone: true }),
     bReadAt: timestamp("b_read_at", { withTimezone: true }),
     lastAt: timestamp("last_at", { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * When the person who started it could start writing: one of their free chats for the
+     * month, coins, Premium, or the other person wrote first ("reply"). Null = not yet.
+     */
+    unlockedAt: timestamp("unlocked_at", { withTimezone: true }),
+    unlockedVia: text("unlocked_via", { enum: ["free", "coins", "premium", "reply", "legacy"] }),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("conversations_pair_key").on(t.aId, t.bId)],
+  (t) => [uniqueIndex("conversations_pair_key").on(t.aId, t.bId), index("conversations_started_idx").on(t.startedBy, t.unlockedVia, t.unlockedAt)],
 );
 
 export const messages = pgTable(

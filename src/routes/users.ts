@@ -238,7 +238,7 @@ export function userRoutes() {
       joined: `Joined ${user.createdAt.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}`,
       languages: user.languages ?? "English",
       moments: await momentsOf(user.id),
-      giftToMessage: user.giftToMessage,
+      giftToMessage: null,
       isFollowing,
       followsYou,
       blocked,

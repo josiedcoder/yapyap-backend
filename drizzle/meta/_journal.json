@@ -50,6 +50,13 @@
       "when": 1797361114415,
       "tag": "0006_pk",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797426291248,
+      "tag": "0007_chat_limits",
+      "breakpoints": true
     }
   ]
 }

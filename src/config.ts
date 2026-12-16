@@ -68,6 +68,12 @@ const schema = z.object({
   CREATOR_SHARE: z.coerce.number().min(0).max(1).default(0.6),
   /** What a coin brings in, in naira: the cheapest it sells for (6,800 for ₦72,000 ≈ ₦10.59). */
   COIN_VALUE_NGN: z.coerce.number().positive().default(10.5),
+  /** New chats anyone can start each month (from the 1st, Lagos time) before paying. */
+  FREE_CHATS_PER_MONTH: z.coerce.number().int().min(0).default(2),
+  /** Coins to start one more chat after the free ones; they go to YapLive, not the person. */
+  CHAT_UNLOCK_COINS: z.coerce.number().int().positive().default(30),
+  /** Shown on the paywall; the real price comes from the App Store / Play once Premium is on sale. */
+  PREMIUM_PRICE_LABEL: z.string().default("$4.99/month"),
 
   /**
    * Force update: app versions below these see a full-screen "Update YapLive" screen they

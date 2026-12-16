@@ -10,6 +10,8 @@ import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
 import { peopleByIds } from "../lib/views.js";
+import { chatAccess, isPremium, freeChatsUsed, needsUnlock, unlock } from "../lib/chats.js";
+import { config } from "../config.js";
 import { announceWallet, earnStars, spendCoins } from "../lib/wallet.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { publish, rooms } from "../realtime/publish.js";
@@ -17,8 +19,8 @@ import { mediaUrl } from "../storage.js";
 import { findUser } from "./users.js";
 
 // Direct messages. Someone who follows you can message you straight away; anyone else
-// lands in your requests. Hosts can ask strangers for a gift before a chat opens
-// (giftToMessage); the gift pays them in Stars.
+// lands in your requests. Starting a chat uses one of the month's free chats, coins or
+// Premium (lib/chats.ts); replying is always free. Gifts can be sent in any chat.
 
 type ConvRow = typeof conversations.$inferSelect;
 type MessageRow = typeof messages.$inferSelect;
@@ -40,20 +42,6 @@ async function isBlocked(a: string, b: string) {
     .from(blocks)
     .where(or(and(eq(blocks.blockerId, a), eq(blocks.blockedId, b)), and(eq(blocks.blockerId, b), eq(blocks.blockedId, a))));
   return !!row;
-}
-
-/** Coins the other person asks before this chat opens, or null. */
-async function giftNeeded(c: ConvRow, me: string) {
-  if (c.accepted || c.startedBy !== me) return null;
-  const otherId = other(c, me);
-  const [them] = await db.select({ gift: users.giftToMessage }).from(users).where(eq(users.id, otherId));
-  if (!them?.gift) return null;
-  if (await follows_(otherId, me)) return null;
-  const [paid] = await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(messages)
-    .where(and(eq(messages.conversationId, c.id), eq(messages.senderId, me), sql`${messages.giftCoins} >= ${them.gift}`));
-  return paid && paid.n > 0 ? null : them.gift;
 }
 
 function dmView(m: MessageRow, me: string, previous?: MessageRow) {
@@ -171,7 +159,9 @@ export function conversationRoutes() {
       person,
       accepted: c.accepted,
       isRequest: !c.accepted && c.startedBy !== me,
-      giftToMessage: await giftNeeded(c, me),
+      // Older app versions read this; chats no longer need a gift.
+      giftToMessage: null,
+      access: await chatAccess(c, me),
       blocked: await isBlocked(me, person.id),
       messages: rows.map((m, i) => dmView(m, me, rows[i - 1])),
     });
@@ -186,11 +176,22 @@ export function conversationRoutes() {
       .object({ text: z.string().trim().max(2000).nullish(), image: z.string().nullish(), giftId: z.string().nullish() })
       .refine((b) => b.text || b.image || b.giftId, "Say something")
       .parse(req.body);
-    const need = await giftNeeded(c, me);
     const gift = body.giftId ? giftById(body.giftId) : null;
     if (body.giftId && !gift) throw new HttpError(400, "bad_gift", "That gift doesn't exist");
-    if (need && (!gift || gift.coins < need)) {
-      throw new HttpError(402, "gift_to_message", `Send a gift worth ${need} coins or more to start this chat`);
+    // Whoever writes first is the one starting the chat (opening the screen doesn't count).
+    if (c.startedBy !== me && !c.unlockedAt) {
+      const [any] = await db.select({ id: messages.id }).from(messages).where(eq(messages.conversationId, c.id)).limit(1);
+      if (!any) {
+        await db.update(conversations).set({ startedBy: me }).where(eq(conversations.id, c.id));
+        c.startedBy = me;
+      }
+    }
+    // Starting a chat: Premium, else one of this month's free chats, else it has to be
+    // unlocked with coins first (POST /:id/unlock). Gifts go through either way.
+    if (!gift && (await needsUnlock(c, me))) {
+      if (await isPremium(me)) await unlock(c.id, "premium");
+      else if ((await freeChatsUsed(me)) < config.FREE_CHATS_PER_MONTH) await unlock(c.id, "free");
+      else throw new HttpError(402, "chat_limit", `You've used your free chats this month. Unlock this chat for ${config.CHAT_UNLOCK_COINS} coins or get Premium.`);
     }
     // A request can't run on: one message until they accept (gifts are fine).
     if (!c.accepted && c.startedBy === me && !gift) {
@@ -214,11 +215,9 @@ export function conversationRoutes() {
         .insert(messages)
         .values({ conversationId: c.id, senderId: me, text: body.text || null, image, giftId: gift?.id ?? null, giftCoins: gift?.coins ?? null })
         .returning();
-      // Paying the gift a host asks for opens the chat.
-      const opens = need && gift && gift.coins >= need;
       await tx
         .update(conversations)
-        .set({ lastAt: sql`now()`, ...(opens && { accepted: true }), ...(c.aId === me ? { aReadAt: sql`now()` } : { bReadAt: sql`now()` }) })
+        .set({ lastAt: sql`now()`, ...(c.aId === me ? { aReadAt: sql`now()` } : { bReadAt: sql`now()` }) })
         .where(eq(conversations.id, c.id));
       return { m: m!, coins, stars };
     });
@@ -248,6 +247,21 @@ export function conversationRoutes() {
       });
     }
     res.status(201).json(dmView(result.m, me));
+  });
+
+  /** Pays CHAT_UNLOCK_COINS to start this chat after the month's free ones. The coins go to YapLive. */
+  router.post("/:id/unlock", async (req, res) => {
+    const me = currentUserId(req);
+    const c = await convOr404(req.params.id, me);
+    if (!(await needsUnlock(c, me))) return void res.json({ ok: true, coins: null });
+    const [them] = await db.select({ name: users.name }).from(users).where(eq(users.id, other(c, me)));
+    const coins = await db.transaction(async (tx) => {
+      // Only charge if this call is the one that opens it.
+      if (!(await unlock(c.id, "coins", tx))) return null;
+      return spendCoins(tx, me, config.CHAT_UNLOCK_COINS, "chat", `Chat with ${them?.name ?? "someone"}`);
+    });
+    if (coins !== null) announceWallet(me, { coins });
+    res.json({ ok: true, coins });
   });
 
   router.post("/:id/accept", async (req, res) => {

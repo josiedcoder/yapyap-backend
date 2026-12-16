@@ -1,5 +1,7 @@
 import { eq, sql } from "drizzle-orm";
+import { config } from "../config.js";
 import { db } from "../db/client.js";
+import { freeChatsUsed } from "./chats.js";
 import { follows, users } from "../db/schema.js";
 import { mediaUrl } from "../storage.js";
 import { HttpError } from "./errors.js";
@@ -32,7 +34,11 @@ export async function meView(userId: string) {
     coins: u.coins,
     stars: u.stars,
     coinsSpent: u.coinsSpent,
-    giftToMessage: u.giftToMessage,
+    // Chats aren't gated by gifts any more; older app versions still read this.
+    giftToMessage: null,
+    premium: !!u.premiumUntil && u.premiumUntil > new Date(),
+    premiumUntil: u.premiumUntil?.toISOString() ?? null,
+    chats: { freePerMonth: config.FREE_CHATS_PER_MONTH, freeLeft: Math.max(0, config.FREE_CHATS_PER_MONTH - (await freeChatsUsed(u.id))), price: config.CHAT_UNLOCK_COINS },
     profileDone: u.profileDone,
     followingCount: row.following,
     hasPassword: !!u.passwordHash,
