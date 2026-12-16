@@ -1,0 +1,310 @@
+import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
+import { db } from "../db/client.js";
+import { gameMatches, gamePlayers, gameResults } from "../db/schema.js";
+import { applyLudo, createLudo, ludoBot, type Color, type LudoAction, type LudoState } from "../games/ludo.js";
+import { newSeed, randomFrom } from "../games/rng.js";
+import { botMove, deal, goMarket, play, type Shape, type WhotState } from "../games/whot.js";
+import { logger } from "../logger.js";
+import { publish, rooms } from "../realtime/publish.js";
+import { HttpError } from "./errors.js";
+import { peopleByIds, type Person } from "./views.js";
+
+// Online matches: the server deals, rolls and checks every move with the same rules the app
+// uses, so nobody can fake a roll or peek at a hand. Each player is sent their own view of
+// the table, turned so they are seat 0 ("you"), with other hands and the dice seed hidden.
+
+export const MATCH_GAMES = ["ludo", "whot"] as const;
+export type MatchGame = (typeof MATCH_GAMES)[number];
+export const MAX_PLAYERS = 4;
+/** How long a turn waits before the computer plays it for you. */
+export const TURN_SECONDS = 30;
+/** Requests nobody answered go stale. */
+const INVITE_MINUTES = 30;
+
+type Match = typeof gameMatches.$inferSelect;
+type PlayerRow = typeof gamePlayers.$inferSelect;
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+export type MatchAction =
+  | { type: "roll" }
+  | { type: "move"; token: number }
+  | { type: "play"; cardId: string; request?: Shape }
+  | { type: "market" };
+
+type State = LudoState | WhotState;
+
+const seatColors: Record<number, Color[]> = { 2: ["blue", "green"], 3: ["blue", "red", "green"], 4: ["blue", "red", "green", "yellow"] };
+
+function startState(game: MatchGame, players: number): State {
+  const seed = newSeed();
+  return game === "ludo" ? createLudo(seatColors[players]!, seed) : deal(players, 5, randomFrom(seed));
+}
+
+/** The next state, or null when the move isn't allowed right now. */
+function apply(game: MatchGame, s: State, seat: number, a: MatchAction): State | null {
+  let next: State;
+  if (game === "ludo") {
+    if (a.type !== "roll" && a.type !== "move") return null;
+    next = applyLudo(s as LudoState, seat, a as LudoAction);
+  } else {
+    if (a.type === "play") next = play(s as WhotState, seat, a.cardId, a.request);
+    else if (a.type === "market") next = goMarket(s as WhotState, seat);
+    else return null;
+  }
+  return next === s ? null : next;
+}
+
+function botAction(game: MatchGame, s: State, seat: number): MatchAction {
+  if (game === "ludo") return ludoBot(s as LudoState, seat);
+  const m = botMove(s as WhotState, seat);
+  return m.cardId ? { type: "play", cardId: m.cardId, request: m.request } : { type: "market" };
+}
+
+/** Plays out a seat's whole turn for them (a Ludo turn can be a roll, a move and a bonus roll). */
+function playTurnFor(game: MatchGame, s: State, seat: number): State {
+  let state = s;
+  for (let i = 0; i < 12 && state.winner === undefined && state.turn === seat; i++) {
+    const next = apply(game, state, seat, botAction(game, state, seat));
+    if (!next) break;
+    state = next;
+  }
+  return state;
+}
+
+/* ---------- each player's view ---------- */
+
+function viewState(game: MatchGame, s: State, mySeat: number): unknown {
+  const n = game === "ludo" ? (s as LudoState).colors.length : (s as WhotState).hands.length;
+  const rot = (seat: number) => (seat - mySeat + n) % n;
+  const from = (i: number) => (i + mySeat) % n;
+  if (game === "ludo") {
+    const l = s as LudoState;
+    return {
+      ...l,
+      seed: 0,
+      colors: l.colors.map((_, i) => l.colors[from(i)]),
+      tokens: l.tokens.map((_, i) => l.tokens[from(i)]),
+      turn: rot(l.turn),
+      winner: l.winner === undefined ? undefined : rot(l.winner),
+      events: l.events.map((e) => ({ ...e, seat: rot(e.seat), ...("victim" in e ? { victim: rot(e.victim) } : {}) })),
+    };
+  }
+  const w = s as WhotState;
+  const hidden = (seat: number, count: number) => Array.from({ length: count }, (_, k) => ({ id: `hidden-${seat}-${k}`, shape: "circle", n: 0 }));
+  return {
+    ...w,
+    hands: w.hands.map((_, i) => (i === 0 ? w.hands[mySeat] : hidden(i, w.hands[from(i)]!.length))),
+    market: hidden(-1, w.market.length),
+    turn: rot(w.turn),
+    winner: w.winner === undefined ? undefined : rot(w.winner),
+    events: w.events.map((e) => ("seat" in e ? { ...e, seat: rot(e.seat) } : e)),
+  };
+}
+
+export type MatchPlayer = { person: Person; status: PlayerRow["status"]; seat: number | null; bot: boolean; host: boolean };
+
+export async function matchView(m: Match, viewer: string) {
+  const rows = await db.select().from(gamePlayers).where(eq(gamePlayers.matchId, m.id)).orderBy(asc(gamePlayers.createdAt));
+  const people = await peopleByIds([m.hostId, ...rows.map((r) => r.userId)]);
+  const seats = m.seats ?? [];
+  const mySeat = seats.indexOf(viewer);
+  const n = seats.length;
+  const statusOf = (id: string) => rows.find((r) => r.userId === id)?.status ?? "joined";
+  let players: MatchPlayer[];
+  if (n) {
+    // Seated players in turn order, starting with you.
+    players = seats.map((id, i) => ({
+      person: people.get(id)!,
+      status: statusOf(id),
+      seat: mySeat >= 0 ? (i - mySeat + n) % n : i,
+      bot: statusOf(id) === "left",
+      host: id === m.hostId,
+    }));
+    players.sort((a, b) => a.seat! - b.seat!);
+  } else {
+    players = [m.hostId, ...rows.filter((r) => r.userId !== m.hostId).map((r) => r.userId)].map((id) => ({
+      person: people.get(id)!,
+      status: statusOf(id),
+      seat: null,
+      bot: false,
+      host: id === m.hostId,
+    }));
+  }
+  const mine = rows.find((r) => r.userId === viewer);
+  return {
+    id: m.id,
+    game: m.game,
+    status: m.status,
+    version: m.version,
+    isHost: m.hostId === viewer,
+    me: mine?.status ?? null,
+    players: players.filter((p) => p.person),
+    deadline: m.status === "playing" ? (m.turnDeadline?.toISOString() ?? null) : null,
+    state: m.state && mySeat >= 0 ? viewState(m.game, m.state as State, mySeat) : null,
+    winner: m.winnerId ? (people.get(m.winnerId) ?? null) : null,
+    createdAt: m.createdAt.toISOString(),
+  };
+}
+
+/* ---------- changes ---------- */
+
+/** Tells everyone in the match that it changed; their apps fetch their own view. */
+export async function announce(m: Pick<Match, "id" | "version" | "status">) {
+  const rows = await db.select({ userId: gamePlayers.userId, status: gamePlayers.status }).from(gamePlayers).where(eq(gamePlayers.matchId, m.id));
+  for (const r of rows) if (r.status !== "declined") publish(rooms.user(r.userId), "match", { id: m.id, version: m.version, status: m.status });
+}
+
+async function lock(tx: Tx, id: string) {
+  const [m] = await tx.select().from(gameMatches).where(eq(gameMatches.id, id)).for("update");
+  return m;
+}
+
+async function leftSeats(tx: Tx, m: Match) {
+  const rows = await tx.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.status, "left")));
+  return new Set((m.seats ?? []).flatMap((id, i) => (rows.some((r) => r.userId === id) ? [i] : [])));
+}
+
+/**
+ * Saves a new state: the computer plays any seats whose players left, the turn clock
+ * restarts, and a finished game is recorded for the rankings.
+ */
+async function save(tx: Tx, m: Match, state: State) {
+  const gone = await leftSeats(tx, m);
+  let s = state;
+  // If everyone left, the game just ends where it is.
+  if (gone.size >= (m.seats?.length ?? 0)) {
+    const [row] = await tx.update(gameMatches).set({ status: "cancelled", state: s, version: m.version + 1, endedAt: new Date(), turnDeadline: null }).where(eq(gameMatches.id, m.id)).returning();
+    return row!;
+  }
+  for (let i = 0; i < 40 && s.winner === undefined && gone.has(s.turn); i++) s = playTurnFor(m.game, s, s.turn);
+  const winnerId = s.winner !== undefined ? (m.seats?.[s.winner] ?? null) : null;
+  const done = s.winner !== undefined;
+  const [row] = await tx
+    .update(gameMatches)
+    .set({
+      state: s,
+      version: m.version + 1,
+      turnDeadline: done ? null : new Date(Date.now() + TURN_SECONDS * 1000),
+      ...(done ? { status: "done" as const, winnerId, endedAt: new Date() } : {}),
+    })
+    .where(eq(gameMatches.id, m.id))
+    .returning();
+  if (done && m.seats) {
+    const results = m.seats.filter((id, i) => !gone.has(i) || id === winnerId).map((userId) => ({ userId, game: m.game, result: userId === winnerId ? ("win" as const) : ("loss" as const) }));
+    if (results.length) await tx.insert(gameResults).values(results);
+  }
+  return row!;
+}
+
+/** A refused match action; the error handler sends its status and message to the app. */
+export class MatchError extends HttpError {
+  constructor(code: string, message: string, status = 400) {
+    super(status, code, message);
+  }
+}
+
+/** A player's move. `version` is what their screen showed; an out-of-date tap is refused. */
+export async function move(id: string, userId: string, version: number, action: MatchAction) {
+  const row = await db.transaction(async (tx) => {
+    const m = await lock(tx, id);
+    if (!m) throw new MatchError("not_found", "That match is gone", 404);
+    if (m.status !== "playing") throw new MatchError("not_playing", "This match isn't being played right now", 409);
+    if (m.version !== version) throw new MatchError("stale", "The table changed. Take another look.", 409);
+    const seat = (m.seats ?? []).indexOf(userId);
+    if (seat < 0) throw new MatchError("not_in_match", "You're not playing in this match", 403);
+    const s = m.state as State;
+    if (s.turn !== seat) throw new MatchError("not_your_turn", "Wait for your turn", 409);
+    const next = apply(m.game, s, seat, action);
+    if (!next) throw new MatchError("bad_move", "That move isn't allowed", 400);
+    return save(tx, m, next);
+  });
+  await announce(row);
+  return row;
+}
+
+/** Deals and starts. Needs the host and at least one other player in. */
+export async function start(id: string) {
+  const row = await db.transaction(async (tx) => {
+    const m = await lock(tx, id);
+    if (!m || m.status !== "waiting") return null;
+    const joined = await tx
+      .select()
+      .from(gamePlayers)
+      .where(and(eq(gamePlayers.matchId, id), eq(gamePlayers.status, "joined")))
+      .orderBy(asc(gamePlayers.answeredAt));
+    const seats = [m.hostId, ...joined.map((j) => j.userId).filter((u) => u !== m.hostId)].slice(0, MAX_PLAYERS);
+    if (seats.length < 2) throw new MatchError("not_enough", "Wait for at least one person to join", 409);
+    const [r] = await tx
+      .update(gameMatches)
+      .set({ status: "playing", seats, state: startState(m.game, seats.length), version: m.version + 1, startedAt: new Date(), turnDeadline: new Date(Date.now() + TURN_SECONDS * 1000) })
+      .where(eq(gameMatches.id, id))
+      .returning();
+    return r!;
+  });
+  if (row) await announce(row);
+  return row;
+}
+
+/** Leaving mid-game hands your seat to the computer; leaving before it starts just drops you. */
+export async function leave(id: string, userId: string) {
+  const row = await db.transaction(async (tx) => {
+    const m = await lock(tx, id);
+    if (!m) return null;
+    if (m.status === "waiting" && m.hostId === userId) {
+      const [r] = await tx.update(gameMatches).set({ status: "cancelled", version: m.version + 1, endedAt: new Date() }).where(eq(gameMatches.id, id)).returning();
+      return r!;
+    }
+    await tx.update(gamePlayers).set({ status: m.status === "waiting" ? "declined" : "left", answeredAt: new Date() }).where(and(eq(gamePlayers.matchId, id), eq(gamePlayers.userId, userId)));
+    if (m.status !== "playing") {
+      const [r] = await tx.update(gameMatches).set({ version: m.version + 1 }).where(eq(gameMatches.id, id)).returning();
+      return r!;
+    }
+    return save(tx, m, m.state as State);
+  });
+  if (row) await announce(row);
+  return row;
+}
+
+/* ---------- the clock ---------- */
+
+/** Plays overdue turns for whoever went quiet, and retires requests nobody answered. */
+export async function tickMatches() {
+  const overdue = await db
+    .select({ id: gameMatches.id })
+    .from(gameMatches)
+    .where(and(eq(gameMatches.status, "playing"), lt(gameMatches.turnDeadline, new Date())))
+    .limit(25);
+  for (const { id } of overdue) {
+    try {
+      const row = await db.transaction(async (tx) => {
+        const m = await lock(tx, id);
+        if (!m || m.status !== "playing" || !m.turnDeadline || m.turnDeadline > new Date()) return null;
+        const s = m.state as State;
+        return save(tx, m, playTurnFor(m.game, s, s.turn));
+      });
+      if (row) await announce(row);
+    } catch (err) {
+      logger.warn({ err, id }, "couldn't play an overdue turn");
+    }
+  }
+  const stale = await db
+    .update(gameMatches)
+    .set({ status: "cancelled", endedAt: new Date(), version: sql`${gameMatches.version} + 1` })
+    .where(and(eq(gameMatches.status, "waiting"), lt(gameMatches.createdAt, new Date(Date.now() - INVITE_MINUTES * 60_000))))
+    .returning();
+  for (const m of stale) await announce(m);
+}
+
+let clock: NodeJS.Timeout | undefined;
+export function startMatchClock() {
+  if (clock) return;
+  clock = setInterval(() => {
+    tickMatches().catch((err: unknown) => logger.warn({ err }, "match clock failed"));
+  }, 3_000);
+  clock.unref();
+}
+
+export async function playersIn(ids: string[]) {
+  if (!ids.length) return [];
+  return db.select().from(gamePlayers).where(inArray(gamePlayers.matchId, ids));
+}

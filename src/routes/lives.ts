@@ -206,6 +206,12 @@ export function liveRoutes() {
       where = and(where, sql`${lives.hostId} in (select id from users where lower(city) = lower(${city}))`)!;
     }
     if (tab === "New") where = and(where, gte(lives.startedAt, sql`now() - interval '45 minutes'`))!;
+    // Lives where the host is playing a game.
+    if (tab === "Games") where = and(where, eq(lives.category, "Games"))!;
+    // Lives in a PK battle right now.
+    if (tab === "PK") {
+      where = and(where, sql`${lives.id} in (select live_a from pk_battles where status in ('active', 'punishment') union select live_b from pk_battles where status in ('active', 'punishment'))`)!;
+    }
     if (typeof req.query.house === "string") {
       where = and(where, sql`${lives.houseId} in (select id from houses where slug = ${req.query.house} or id::text = ${req.query.house})`)!;
     }

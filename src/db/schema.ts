@@ -425,6 +425,49 @@ export const gameResults = pgTable(
   (t) => [index("game_results_game_idx").on(t.game, t.createdAt), index("game_results_time_idx").on(t.createdAt)],
 );
 
+export const matchStatus = pgEnum("match_status", ["waiting", "playing", "done", "cancelled"]);
+
+/**
+ * An online game between people. The server deals, rolls and checks every move, so the
+ * whole state (every hand, the dice seed) lives here; each player is sent only their view.
+ */
+export const gameMatches = pgTable(
+  "game_matches",
+  {
+    id: id(),
+    game: text("game", { enum: ["ludo", "whot"] }).notNull(),
+    hostId: uuid("host_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    status: matchStatus("status").notNull().default("waiting"),
+    /** Who sits where once it starts: user ids, host first. */
+    seats: jsonb("seats").$type<string[]>(),
+    state: jsonb("state").$type<unknown>(),
+    /** Goes up with every move; the app sends it back so a stale tap can't land twice. */
+    version: integer("version").notNull().default(0),
+    /** When the computer plays for whoever's turn it is. */
+    turnDeadline: timestamp("turn_deadline", { withTimezone: true }),
+    winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  (t) => [index("game_matches_clock_idx").on(t.status, t.turnDeadline), index("game_matches_host_idx").on(t.hostId, t.createdAt)],
+);
+
+export const matchPlayerStatus = pgEnum("match_player_status", ["invited", "joined", "declined", "left"]);
+
+/** Who's asked into a match and how they answered. "left" mid-game: the computer plays their seat. */
+export const gamePlayers = pgTable(
+  "game_players",
+  {
+    matchId: uuid("match_id").notNull().references(() => gameMatches.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    status: matchPlayerStatus("status").notNull(),
+    createdAt: createdAt(),
+    answeredAt: timestamp("answered_at", { withTimezone: true }),
+  },
+  (t) => [primaryKey({ columns: [t.matchId, t.userId] }), index("game_players_user_idx").on(t.userId, t.status)],
+);
+
 export const pkBattles = pgTable(
   "pk_battles",
   {

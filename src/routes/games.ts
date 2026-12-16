@@ -1,9 +1,13 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { gameResults, users } from "../db/schema.js";
-import { HttpError } from "../lib/errors.js";
+import { gameMatches, gamePlayers, gameResults, users } from "../db/schema.js";
+import { HttpError, notFound } from "../lib/errors.js";
+import { announce, leave, MATCH_GAMES, matchView, MAX_PLAYERS, move, start } from "../lib/matches.js";
+import { notify } from "../lib/notify.js";
+import { parseId } from "../lib/params.js";
+import { hiddenSet, peopleByIds } from "../lib/views.js";
 import { logger } from "../logger.js";
 import { key, redis } from "../redis.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
@@ -25,6 +29,145 @@ export function gameRoutes() {
     if (n > 40) throw new HttpError(429, "too_many_games", "That's a lot of games. Take a break and come back soon.");
     await db.insert(gameResults).values({ userId: me, game: body.game, result: body.result });
     res.status(201).json({ ok: true });
+  });
+
+  /* ---------- online matches ---------- */
+
+  const NAMES: Record<(typeof MATCH_GAMES)[number], string> = { ludo: "Ludo", whot: "Whot" };
+
+  /** Requests to you, and matches you're in that are waiting or being played. */
+  router.get("/requests", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const mineRows = await db
+      .select({ match: gameMatches, status: gamePlayers.status })
+      .from(gamePlayers)
+      .innerJoin(gameMatches, eq(gameMatches.id, gamePlayers.matchId))
+      .where(and(eq(gamePlayers.userId, me), inArray(gameMatches.status, ["waiting", "playing"])))
+      .orderBy(desc(gameMatches.createdAt))
+      .limit(40);
+    const recentRows = await db
+      .select({ match: gameMatches })
+      .from(gamePlayers)
+      .innerJoin(gameMatches, eq(gameMatches.id, gamePlayers.matchId))
+      .where(and(eq(gamePlayers.userId, me), eq(gameMatches.status, "done")))
+      .orderBy(desc(gameMatches.endedAt))
+      .limit(5);
+    const summary = async (m: typeof gameMatches.$inferSelect) => {
+      const v = await matchView(m, me);
+      return { id: v.id, game: v.game, status: v.status, isHost: v.isHost, me: v.me, players: v.players, winner: v.winner, createdAt: v.createdAt, myTurn: v.state ? (v.state as { turn: number }).turn === 0 : false };
+    };
+    res.json({
+      incoming: await Promise.all(mineRows.filter((r) => r.status === "invited" && r.match.status === "waiting").map((r) => summary(r.match))),
+      mine: await Promise.all(mineRows.filter((r) => r.status === "joined").map((r) => summary(r.match))),
+      recent: await Promise.all(recentRows.map((r) => summary(r.match))),
+    });
+  });
+
+  /** Ask people to play. You're seated first; the match starts when you start it, or when everyone has said yes. */
+  router.post("/matches", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const body = z.object({ game: z.enum(MATCH_GAMES), people: z.array(z.string().uuid()).min(1).max(MAX_PLAYERS - 1) }).parse(req.body);
+    const hour = key("matches", me, String(Math.floor(Date.now() / 3_600_000)));
+    const n = await redis.incr(hour);
+    if (n === 1) await redis.expire(hour, 3_600);
+    if (n > 30) throw new HttpError(429, "too_many_matches", "That's a lot of requests. Give people a moment to answer.");
+    const blocked = await hiddenSet(me);
+    const people = [...(await peopleByIds(body.people.filter((p) => p !== me && !blocked.has(p)))).keys()];
+    if (!people.length) throw new HttpError(400, "no_players", "Pick someone to play with");
+    const match = await db.transaction(async (tx) => {
+      const [m] = await tx.insert(gameMatches).values({ game: body.game, hostId: me }).returning();
+      await tx.insert(gamePlayers).values([
+        { matchId: m!.id, userId: me, status: "joined", answeredAt: new Date() },
+        ...people.map((userId) => ({ matchId: m!.id, userId, status: "invited" as const })),
+      ]);
+      return m!;
+    });
+    await notify(
+      people.map((userId) => ({ userId, actorId: me, kind: "game" as const, text: `wants to play ${NAMES[body.game]} with you`, target: { match: match.id } })),
+    );
+    res.status(201).json(await matchView(match, me));
+  });
+
+  const matchFor = async (id: unknown, me: string) => {
+    const matchId = parseId(id, "match");
+    const [m] = await db.select().from(gameMatches).where(eq(gameMatches.id, matchId));
+    if (!m) throw notFound("match");
+    const [p] = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.userId, me)));
+    if (!p) throw notFound("match");
+    return { m, p };
+  };
+  const fresh = async (id: string, me: string) => {
+    const [m] = await db.select().from(gameMatches).where(eq(gameMatches.id, id));
+    return matchView(m!, me);
+  };
+
+  router.get("/matches/:id", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const { m } = await matchFor(req.params.id, me);
+    res.json(await matchView(m, me));
+  });
+
+  router.post("/matches/:id/accept", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const { m, p } = await matchFor(req.params.id, me);
+    if (m.status !== "waiting") throw new HttpError(409, "not_waiting", m.status === "playing" ? "This match already started" : "This request has ended");
+    if (p.status !== "joined") {
+      const joined = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.status, "joined")));
+      if (joined.length >= MAX_PLAYERS) throw new HttpError(409, "full", "This match is full");
+      await db.update(gamePlayers).set({ status: "joined", answeredAt: new Date() }).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.userId, me)));
+      const [row] = await db.update(gameMatches).set({ version: m.version + 1 }).where(eq(gameMatches.id, m.id)).returning();
+      await announce(row!);
+    }
+    // Everyone said yes: deal.
+    const waiting = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.status, "invited")));
+    if (!waiting.length) await start(m.id).catch(() => null);
+    res.json(await fresh(m.id, me));
+  });
+
+  router.post("/matches/:id/decline", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const { m } = await matchFor(req.params.id, me);
+    if (m.status === "waiting") {
+      await leave(m.id, me);
+      // Everyone else already said yes: deal for them.
+      const left = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.status, "invited")));
+      const joined = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.status, "joined")));
+      if (!left.length && joined.length >= 2) await start(m.id).catch(() => null);
+    }
+    res.json({ ok: true });
+  });
+
+  router.post("/matches/:id/start", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const { m } = await matchFor(req.params.id, me);
+    if (m.hostId !== me) throw new HttpError(403, "not_host", "Only the person who asked can start");
+    await start(m.id);
+    res.json(await fresh(m.id, me));
+  });
+
+  router.post("/matches/:id/leave", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const { m } = await matchFor(req.params.id, me);
+    if (m.status === "waiting" || m.status === "playing") await leave(m.id, me);
+    res.json(await fresh(m.id, me));
+  });
+
+  router.post("/matches/:id/move", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const { m } = await matchFor(req.params.id, me);
+    const body = z
+      .object({
+        version: z.number().int(),
+        action: z.discriminatedUnion("type", [
+          z.object({ type: z.literal("roll") }),
+          z.object({ type: z.literal("move"), token: z.number().int().min(0).max(3) }),
+          z.object({ type: z.literal("play"), cardId: z.string().max(20), request: z.enum(["circle", "triangle", "cross", "square", "star"]).optional() }),
+          z.object({ type: z.literal("market") }),
+        ]),
+      })
+      .parse(req.body);
+    const row = await move(m.id, me, body.version, body.action);
+    res.json(await matchView(row, me));
   });
 
   return router;

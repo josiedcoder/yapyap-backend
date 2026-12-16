@@ -4,6 +4,7 @@ import { config } from "./config.js";
 import { db, pool } from "./db/client.js";
 import { runMigrations } from "./db/migrate.js";
 import { startDemo } from "./lib/demo.js";
+import { startMatchClock } from "./lib/matches.js";
 import { startEventReminders } from "./routes/events.js";
 import { startLiveSweep } from "./routes/lives.js";
 import { startPkTicker } from "./routes/pk.js";
@@ -28,6 +29,8 @@ const realtime = await attachRealtime(server);
 const stopSweep = startLiveSweep();
 const stopReminders = startEventReminders();
 const stopDemo = startDemo(realtime.io as never);
+// Plays overdue turns in online games and retires unanswered requests.
+startMatchClock();
 const stopPk = startPkTicker(realtime.io as never);
 
 let stopping = false;
