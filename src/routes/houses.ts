@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
@@ -7,7 +7,8 @@ import { HttpError, notFound } from "../lib/errors.js";
 import { clockTime, compact } from "../lib/format.js";
 import { notify } from "../lib/notify.js";
 import { claimUpload } from "../lib/uploads.js";
-import { peopleByIds } from "../lib/views.js";
+import { hiddenSet, peopleByIds } from "../lib/views.js";
+import { liveViews } from "./lives.js";
 import { announceWallet, earnStars, spendCoins } from "../lib/wallet.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { publish, rooms } from "../realtime/publish.js";
@@ -117,6 +118,9 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
     });
 }
 
+/** Home shows at least this many houses: live ones, topped up with popular ones. */
+const HOME_HOUSES = 8;
+
 /** Hidden houses show in lists and search only for their host and members. */
 export function listable(h: { hidden: boolean; joined: boolean; isHost: boolean }) {
   return !h.hidden || h.joined || h.isHost;
@@ -167,6 +171,50 @@ export function houseRoutes() {
       mine: views.filter((h) => h.joined || h.isHost).sort((a, b) => b.unread - a.unread),
       discover: views.filter((h) => !h.joined && !h.isHost),
     });
+  });
+
+  /**
+   * Houses on Home: houses live right now (yours first, then by viewers), then popular houses
+   * you're not in yet, so the list is never short when few houses are live.
+   */
+  router.get("/home", async (req, res) => {
+    const viewer = req.userId;
+    const liveRows = await db
+      .select()
+      .from(lives)
+      .where(and(eq(lives.status, "live"), isNotNull(lives.houseId)))
+      .orderBy(desc(lives.viewers), desc(lives.startedAt))
+      .limit(60);
+    const liveHouseIds = [...new Set(liveRows.map((l) => l.houseId!))];
+    const liveHouses = liveHouseIds.length ? await db.select().from(houses).where(inArray(houses.id, liveHouseIds)) : [];
+    const views = (await houseViews(liveHouses, viewer)).filter(listable);
+    const blocked = await hiddenSet(viewer);
+    const seen = new Set<string>();
+    const live = (await liveViews(liveRows, viewer))
+      .filter((l) => !blocked.has(l.host.id))
+      .flatMap((l) => {
+        const house = views.find((h) => h.id === l.house?.id);
+        if (!house || seen.has(house.id)) return [];
+        seen.add(house.id);
+        return [{ live: l, house }];
+      })
+      .sort((a, b) => Number(b.house.joined || b.house.isHost) - Number(a.house.joined || a.house.isHost) || b.live.viewerCount - a.live.viewerCount);
+
+    const want = Math.max(0, HOME_HOUSES - live.length);
+    let popular: Awaited<ReturnType<typeof houseViews>> = [];
+    if (want) {
+      const rows = await db
+        .select()
+        .from(houses)
+        .where(liveHouseIds.length ? notInArray(houses.id, liveHouseIds) : undefined)
+        .orderBy(desc(houses.baseMembers))
+        .limit(60);
+      popular = (await houseViews(rows, viewer))
+        .filter((h) => !h.hidden && !h.joined && !h.isHost)
+        .sort((a, b) => b.memberCount - a.memberCount || b.online - a.online)
+        .slice(0, want);
+    }
+    res.json({ live, popular });
   });
 
   router.get("/:id", async (req, res) => {
