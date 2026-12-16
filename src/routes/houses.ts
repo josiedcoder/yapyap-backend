@@ -71,8 +71,8 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
         .where(and(inArray(housePosts.houseId, ids), gt(housePosts.createdAt, houseMembers.lastReadAt), sql`${housePosts.userId} is distinct from ${viewer}`))
         .groupBy(housePosts.houseId)
     : [];
-  // The latest two unread messages of each house with some, shown on its card in Houses.
-  const unreadIds = unread.filter((u) => u.n > 0).map((u) => u.houseId);
+  // The last two messages of each house you're in, read or not, shown on its card in Houses.
+  const memberIds = mine.filter((m) => m.status === "member").map((m) => m.houseId);
   const ranked = db
     .select({
       houseId: housePosts.houseId,
@@ -81,13 +81,14 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
       text: housePosts.text,
       question: housePosts.question,
       at: housePosts.createdAt,
+      unread: sql<boolean>`${housePosts.createdAt} > ${houseMembers.lastReadAt} and ${housePosts.userId} is distinct from ${viewer}`.as("unread"),
       rn: sql<number>`row_number() over (partition by ${housePosts.houseId} order by ${housePosts.createdAt} desc)`.as("rn"),
     })
     .from(housePosts)
     .innerJoin(houseMembers, and(eq(houseMembers.houseId, housePosts.houseId), eq(houseMembers.userId, viewer ?? "")))
-    .where(and(inArray(housePosts.houseId, unreadIds.length ? unreadIds : [""]), gt(housePosts.createdAt, houseMembers.lastReadAt), sql`${housePosts.userId} is distinct from ${viewer}`, ne(housePosts.kind, "system")))
+    .where(and(inArray(housePosts.houseId, memberIds.length ? memberIds : [""]), isNotNull(housePosts.userId), ne(housePosts.kind, "system")))
     .as("ranked");
-  const previews = viewer && unreadIds.length ? await db.select().from(ranked).where(sql`${ranked.rn} <= 2`) : [];
+  const previews = viewer && memberIds.length ? await db.select().from(ranked).where(sql`${ranked.rn} <= 2`) : [];
   const liveRows = await db
     .select({ id: lives.id, houseId: lives.houseId })
     .from(lives)
@@ -138,14 +139,16 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
         last: lastText,
         lastAt: l?.createdAt.toISOString() ?? null,
         lastBy: l?.kind !== "system" && author ? author : null,
-        /** Up to two of your unread messages, oldest first. */
-        unreadPreview: previews
+        /** The last two messages, oldest first; `unread` marks the ones you haven't seen. Houses you're in only. */
+        recent: previews
           .filter((p) => p.houseId === r.id && p.userId && people.has(p.userId))
           .sort((a, b) => a.at.getTime() - b.at.getTime())
           .map((p) => ({
             by: people.get(p.userId!)!,
             text: p.kind === "poll" ? `📊 Poll: ${p.question}` : p.kind === "photo" ? `📷 Photo${p.text ? `: ${p.text}` : ""}` : (p.text ?? ""),
             at: p.at.toISOString(),
+            unread: !!p.unread,
+            mine: p.userId === viewer,
           })),
         tags: r.tags,
         isHost: viewer === r.hostId,
