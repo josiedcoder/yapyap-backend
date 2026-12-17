@@ -1,0 +1,1 @@
+ALTER TABLE "lives" ADD COLUMN "invite_to_stage" boolean DEFAULT false NOT NULL;

@@ -50,6 +50,8 @@ export type LiveView = {
   following: boolean;
   demo: boolean;
   pk: boolean;
+  /** Everyone who comes in is asked on stage. */
+  inviteToStage: boolean;
   startedAt: string;
   status: "live" | "ended";
 };
@@ -95,6 +97,7 @@ export async function liveViews(rows: LiveRow[], viewerId?: string): Promise<Liv
         demo: r.demo,
         /** In a PK battle right now. */
         pk: inPk.has(r.id),
+        inviteToStage: r.kind === "group" && r.inviteToStage,
         startedAt: r.startedAt.toISOString(),
         status: r.status,
       };
@@ -298,6 +301,7 @@ export function liveRoutes() {
         kind: z.enum(["solo", "group"]).default("solo"),
         house: z.string().nullish(),
         cover: z.string().nullish(),
+        inviteToStage: z.boolean().default(false),
       })
       .parse(req.body);
     const mine = await db.select({ id: lives.id }).from(lives).where(and(eq(lives.hostId, me), eq(lives.status, "live")));
@@ -314,7 +318,7 @@ export function liveRoutes() {
     const cover = await claimUpload(me, body.cover, ["live"]);
     const [live] = await db
       .insert(lives)
-      .values({ hostId: me, title: body.title || null, category: body.category, kind: body.kind, houseId, cover })
+      .values({ hostId: me, title: body.title || null, category: body.category, kind: body.kind, houseId, cover, inviteToStage: body.kind === "group" && body.inviteToStage })
       .returning();
     await callsService.openRoom(live!.id, ROOM);
     const media = await callsService.joinToken(live!.id, me, await hostName(me), { canPublish: true });
@@ -341,6 +345,18 @@ export function liveRoutes() {
     );
     const [view] = await liveViews([live!], me);
     res.status(201).json({ live: view, media });
+  });
+
+  /** The host changes a setting while live: for now, whether everyone who comes in is asked on stage. */
+  router.patch("/:id", requireAuth, async (req, res) => {
+    const live = await liveOr404(req.params.id);
+    if (live.hostId !== currentUserId(req)) throw new HttpError(403, "not_host", "Only the host can do this");
+    if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
+    const body = z.object({ inviteToStage: z.boolean() }).parse(req.body);
+    if (body.inviteToStage && live.kind !== "group") throw new HttpError(400, "solo", "Only group lives have a stage");
+    await db.update(lives).set({ inviteToStage: body.inviteToStage }).where(eq(lives.id, live.id));
+    publish(rooms.live(live.id), "live:settings", { liveId: live.id, inviteToStage: body.inviteToStage });
+    res.json({ inviteToStage: body.inviteToStage });
   });
 
   /** A token for the media room: host and guests on stage publish, everyone else watches. */
@@ -454,7 +470,11 @@ export function liveRoutes() {
     res.status(201).json({ coins: result.left, liveStars: result.liveStars });
   });
 
-  /** A viewer asks to come on stage, or accepts the host's invitation. */
+  /**
+   * A viewer asks to come on stage, or accepts the host's invitation. When the host asks
+   * everyone up (inviteToStage), saying yes takes a free seat straight away; with the stage
+   * full it waits as a request.
+   */
   router.post("/:id/stage/request", requireAuth, async (req, res) => {
     const me = currentUserId(req);
     const live = await liveOr404(req.params.id);
@@ -463,11 +483,17 @@ export function liveRoutes() {
     if (live.hostId === me) throw new HttpError(400, "host", "You're the host");
     const [seat] = await db.select().from(liveStage).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, me)));
     let status: "requested" | "on" = "requested";
+    const onCount = await db.$count(liveStage, and(eq(liveStage.liveId, live.id), eq(liveStage.status, "on")));
     if (seat?.status === "invited" || seat?.status === "on") {
-      const onCount = await db.$count(liveStage, and(eq(liveStage.liveId, live.id), eq(liveStage.status, "on")));
       if (seat.status !== "on" && onCount >= MAX_ON_STAGE) throw new HttpError(409, "stage_full", "The stage is full");
       status = "on";
       await db.update(liveStage).set({ status: "on" }).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, me)));
+    } else if (live.inviteToStage && onCount < MAX_ON_STAGE) {
+      status = "on";
+      await db
+        .insert(liveStage)
+        .values({ liveId: live.id, userId: me, status })
+        .onConflictDoUpdate({ target: [liveStage.liveId, liveStage.userId], set: { status } });
     } else {
       await db.insert(liveStage).values({ liveId: live.id, userId: me, status: "requested" }).onConflictDoNothing();
     }

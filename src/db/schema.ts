@@ -212,6 +212,8 @@ export const lives = pgTable(
     hostSeenAt: timestamp("host_seen_at", { withTimezone: true }).notNull().defaultNow(),
     /** Waiting for a random PK match since then. */
     pkWaitingSince: timestamp("pk_waiting_since", { withTimezone: true }),
+    /** Group lives: everyone who comes in is asked up, and saying yes takes a free seat straight away. */
+    inviteToStage: boolean("invite_to_stage").notNull().default(false),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     endedAt: timestamp("ended_at", { withTimezone: true }),
   },
