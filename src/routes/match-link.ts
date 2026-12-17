@@ -4,7 +4,7 @@ import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { gameMatches, users } from "../db/schema.js";
 
-const NAMES = { ludo: "Ludo", whot: "Whot", basketball: "Basketball Shootout", bowling: "Bowling", golf: "Mini Golf" } as const;
+const NAMES = { ludo: "Ludo", whot: "Whot", basketball: "Basketball Shootout", bowling: "Bowling", golf: "Mini Golf", pool: "Pool" } as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const escape = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);

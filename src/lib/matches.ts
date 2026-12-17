@@ -4,6 +4,7 @@ import { gameMatches, gamePlayers, gameResults, users } from "../db/schema.js";
 import { basketballBot, basketballReplayMs, createBasketball, rotateBasketball, shoot as shootBasketball, type BasketballState } from "../games/basketball.js";
 import { bowl, bowlingBot, bowlingReplayMs, createBowling, rotateBowling, type BowlingState } from "../games/bowling.js";
 import { createGolf, golfBot, golfReplayMs, rotateGolf, stroke as strokeGolf, type GolfState } from "../games/golf.js";
+import { createPool, poolBot, poolReplayMs, rotatePool, shootPool, type PoolState } from "../games/pool.js";
 import { applyLudo, createLudo, ludoBot, type Color, type LudoAction, type LudoState } from "../games/ludo.js";
 import { newSeed, randomFrom } from "../games/rng.js";
 import { botMove, deal, goMarket, play, type Shape, type WhotState } from "../games/whot.js";
@@ -16,7 +17,7 @@ import { peopleByIds, type Person } from "./views.js";
 // uses, so nobody can fake a roll or peek at a hand. Each player is sent their own view of
 // the table, turned so they are seat 0 ("you"), with other hands and the dice seed hidden.
 
-export const MATCH_GAMES = ["ludo", "whot", "basketball", "bowling", "golf"] as const;
+export const MATCH_GAMES = ["ludo", "whot", "basketball", "bowling", "golf", "pool"] as const;
 export type MatchGame = (typeof MATCH_GAMES)[number];
 export const MAX_PLAYERS = 4;
 /** Seats at the table: Pool is one against one. */
@@ -49,9 +50,10 @@ export type MatchAction =
   | { type: "market" }
   | { type: "shoot"; vx: number; vy: number }
   | { type: "bowl"; x: number; vx: number; vy: number; spin: number }
-  | { type: "putt"; vx: number; vy: number };
+  | { type: "putt"; vx: number; vy: number }
+  | { type: "cue"; vx: number; vy: number; x?: number; y?: number };
 
-type State = LudoState | WhotState | BasketballState | BowlingState | GolfState;
+type State = LudoState | WhotState | BasketballState | BowlingState | GolfState | PoolState;
 
 /**
  * Sports games played a shot at a time. The shot's outcome is worked out by the same physics
@@ -95,6 +97,15 @@ const SHOT_GAMES: Partial<Record<MatchGame, ShotRules>> = {
     rotate: (s, seat) => rotateGolf(s as GolfState, seat),
     replayMs: (s) => golfReplayMs(s as GolfState),
     players: (s) => (s as GolfState).players,
+  },
+  pool: {
+    max: 2,
+    create: (_n, seed) => createPool(seed),
+    apply: (s, seat, a) => (a.type === "cue" ? shootPool(s as PoolState, seat, a) : s),
+    bot: (s, seat) => poolBot(s as PoolState, seat, 0.55),
+    rotate: (s, seat) => rotatePool(s as PoolState, seat),
+    replayMs: (s) => poolReplayMs(s as PoolState),
+    players: (s) => (s as PoolState).players,
   },
 };
 const replayMs = (game: MatchGame, s: State) => SHOT_GAMES[game]?.replayMs(s) ?? 0;

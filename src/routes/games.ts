@@ -15,7 +15,7 @@ import { key, redis } from "../redis.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 
 /** Games that report a winner. The ids match the app's. */
-export const RANKED_GAMES = ["ludo", "whot", "chess", "checkers", "penalty", "snakes", "draw", "truth-dare", "basketball", "bowling", "golf"] as const;
+export const RANKED_GAMES = ["ludo", "whot", "chess", "checkers", "penalty", "snakes", "draw", "truth-dare", "basketball", "bowling", "golf", "pool"] as const;
 
 export function gameRoutes() {
   const router = Router();
@@ -35,7 +35,7 @@ export function gameRoutes() {
 
   /* ---------- online matches ---------- */
 
-  const NAMES: Record<(typeof MATCH_GAMES)[number], string> = { ludo: "Ludo", whot: "Whot", basketball: "Basketball Shootout", bowling: "Bowling", golf: "Mini Golf" };
+  const NAMES: Record<(typeof MATCH_GAMES)[number], string> = { ludo: "Ludo", whot: "Whot", basketball: "Basketball Shootout", bowling: "Bowling", golf: "Mini Golf", pool: "Pool" };
 
   /** Requests to you, and matches you're in that are waiting or being played. */
   router.get("/requests", requireAuth, async (req, res) => {
@@ -350,6 +350,7 @@ export function gameRoutes() {
           z.object({ type: z.literal("shoot"), vx: z.number().finite(), vy: z.number().finite() }),
           z.object({ type: z.literal("bowl"), x: z.number().finite(), vx: z.number().finite(), vy: z.number().finite(), spin: z.number().finite() }),
           z.object({ type: z.literal("putt"), vx: z.number().finite(), vy: z.number().finite() }),
+          z.object({ type: z.literal("cue"), vx: z.number().finite(), vy: z.number().finite(), x: z.number().finite().optional(), y: z.number().finite().optional() }),
         ]),
       })
       .parse(req.body);
