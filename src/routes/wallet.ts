@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -103,7 +103,8 @@ export function rankingRoutes() {
       const games = await db
         .select({ id: gameResults.userId, score: wins, played: sql<number>`count(*)::int` })
         .from(gameResults)
-        .where(and(gte(gameResults.createdAt, window), game ? eq(gameResults.game, game) : undefined))
+        // Games that were taken out of the app don't count any more.
+        .where(and(gte(gameResults.createdAt, window), game ? eq(gameResults.game, game) : inArray(gameResults.game, [...RANKED_GAMES])))
         .groupBy(gameResults.userId)
         .having(sql`count(*) filter (where ${gameResults.result} = 'win') > 0`)
         .orderBy(desc(wins), sql`count(*)`)

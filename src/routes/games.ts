@@ -15,7 +15,7 @@ import { key, redis } from "../redis.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 
 /** Games that report a winner. The ids match the app's. */
-export const RANKED_GAMES = ["ludo", "whot", "snakes", "draw", "truth-dare", "table-tennis", "race", "arena"] as const;
+export const RANKED_GAMES = ["ludo", "whot", "snakes", "draw", "truth-dare"] as const;
 
 export function gameRoutes() {
   const router = Router();
