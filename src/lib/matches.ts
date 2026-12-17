@@ -18,6 +18,16 @@ export type MatchGame = (typeof MATCH_GAMES)[number];
 export const MAX_PLAYERS = 4;
 /** How long a turn waits before the computer plays it for you. */
 export const TURN_SECONDS = 30;
+/** How long the computer takes over its turn in a solo game, so people watching can follow along. */
+const CPU_MS = 1_800;
+/** Seats the computer plays in a solo game. They aren't people, so they have no account. */
+export const cpuSeat = (n: number) => `cpu:${n}`;
+export const isCpu = (id: string) => id.startsWith("cpu:");
+const CPU_NAMES = ["Computer", "Computer 2", "Computer 3"];
+function cpuPerson(id: string): Person {
+  const n = Number(id.slice(4)) || 1;
+  return { id, handle: "computer", name: CPU_NAMES[n - 1] ?? "Computer", initial: "C", avatar: null, photo: null, verified: false, premium: false, city: null, country: null, town: null, job: null } as Person;
+}
 /** Requests nobody answered go stale. */
 const INVITE_MINUTES = 30;
 /** Quick match: how long you stay in the queue before it gives up. */
@@ -117,6 +127,7 @@ export async function matchView(m: Match, viewer: string) {
   const rows = await db.select().from(gamePlayers).where(eq(gamePlayers.matchId, m.id)).orderBy(asc(gamePlayers.createdAt));
   const people = await peopleByIds([m.hostId, ...rows.map((r) => r.userId)]);
   const seats = m.seats ?? [];
+  for (const id of seats) if (isCpu(id)) people.set(id, cpuPerson(id));
   const mySeat = seats.indexOf(viewer);
   const n = seats.length;
   const statusOf = (id: string) => rows.find((r) => r.userId === id)?.status ?? "joined";
@@ -127,12 +138,12 @@ export async function matchView(m: Match, viewer: string) {
       person: people.get(id)!,
       status: statusOf(id),
       seat: mySeat >= 0 ? (i - mySeat + n) % n : i,
-      bot: statusOf(id) === "left",
+      bot: isCpu(id) || statusOf(id) === "left",
       host: id === m.hostId,
     }));
     players.sort((a, b) => a.seat! - b.seat!);
   } else {
-    players = [m.hostId, ...rows.filter((r) => r.userId !== m.hostId).map((r) => r.userId)].map((id) => ({
+    players = [m.hostId, ...rows.filter((r) => r.userId !== m.hostId && r.status !== "requested").map((r) => r.userId)].map((id) => ({
       person: people.get(id)!,
       status: statusOf(id),
       seat: null,
@@ -154,11 +165,33 @@ export async function matchView(m: Match, viewer: string) {
     /** You're watching (in a live), not playing: seat 0 is the host, and no hand is shown. */
     watching: mySeat < 0 && !!m.liveId && !!m.state,
     liveId: m.liveId,
-    winner: m.winnerId ? (people.get(m.winnerId) ?? null) : null,
+    winner: m.winnerId ? (people.get(m.winnerId) ?? null) : winnerSeat(m) !== null && isCpu(seats[winnerSeat(m)!] ?? "") ? cpuPerson(seats[winnerSeat(m)!]!) : null,
+    /** The host against the computer: it doesn't count in Rankings, and anyone can ask to play. */
+    solo: m.solo,
+    /** People asking to play the host (only the host sees them). */
+    requests: viewer === m.hostId && m.solo ? rows.filter((r) => r.status === "requested").flatMap((r) => (people.get(r.userId) ? [people.get(r.userId)!] : [])) : [],
     /** A quick match still looking for a second player. */
     open: m.open,
     createdAt: m.createdAt.toISOString(),
   };
+}
+
+function winnerSeat(m: Match) {
+  const w = (m.state as State | null)?.winner;
+  return m.status === "done" && w !== undefined ? w : null;
+}
+
+/** The host against 1–3 computer players in their live: dealt straight away. */
+export async function startSolo(hostId: string, game: MatchGame, computers: number, liveId: string) {
+  const seats = [hostId, ...Array.from({ length: computers }, (_, i) => cpuSeat(i + 1))];
+  return db.transaction(async (tx) => {
+    const [m] = await tx
+      .insert(gameMatches)
+      .values({ game, hostId, liveId, solo: true, status: "playing", seats, state: startState(game, seats.length), version: 1, startedAt: new Date(), turnDeadline: new Date(Date.now() + TURN_SECONDS * 1000) })
+      .returning();
+    await tx.insert(gamePlayers).values({ matchId: m!.id, userId: hostId, status: "joined", answeredAt: new Date() });
+    return m!;
+  });
 }
 
 /* ---------- changes ---------- */
@@ -187,26 +220,31 @@ async function leftSeats(tx: Tx, m: Match) {
  */
 async function save(tx: Tx, m: Match, state: State) {
   const gone = await leftSeats(tx, m);
+  const seats = m.seats ?? [];
   let s = state;
-  // If everyone left, the game just ends where it is.
-  if (gone.size >= (m.seats?.length ?? 0)) {
+  // If every person left (the computer doesn't count), the game just ends where it is.
+  if (seats.every((id, i) => isCpu(id) || gone.has(i))) {
     const [row] = await tx.update(gameMatches).set({ status: "cancelled", state: s, version: m.version + 1, endedAt: new Date(), turnDeadline: null }).where(eq(gameMatches.id, m.id)).returning();
     return row!;
   }
   for (let i = 0; i < 40 && s.winner === undefined && gone.has(s.turn); i++) s = playTurnFor(m.game, s, s.turn);
-  const winnerId = s.winner !== undefined ? (m.seats?.[s.winner] ?? null) : null;
+  const winner = s.winner !== undefined ? (seats[s.winner] ?? null) : null;
+  const winnerId = winner && !isCpu(winner) ? winner : null;
   const done = s.winner !== undefined;
+  // The computer's turns come round quickly, but not so fast nobody watching can follow.
+  const next = done ? null : new Date(Date.now() + (isCpu(seats[s.turn] ?? "") ? CPU_MS : TURN_SECONDS * 1000));
   const [row] = await tx
     .update(gameMatches)
     .set({
       state: s,
       version: m.version + 1,
-      turnDeadline: done ? null : new Date(Date.now() + TURN_SECONDS * 1000),
+      turnDeadline: next,
       ...(done ? { status: "done" as const, winnerId, endedAt: new Date() } : {}),
     })
     .where(eq(gameMatches.id, m.id))
     .returning();
-  if (done && m.seats) {
+  // Games against the computer are practice: they don't count in Rankings.
+  if (done && m.seats && !m.solo) {
     const results = m.seats.filter((id, i) => !gone.has(i) || id === winnerId).map((userId) => ({ userId, game: m.game, result: userId === winnerId ? ("win" as const) : ("loss" as const) }));
     if (results.length) await tx.insert(gameResults).values(results);
   }

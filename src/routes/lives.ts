@@ -107,6 +107,24 @@ async function liveOr404(id: string) {
   return live;
 }
 
+/**
+ * Puts someone on the host's stage (their camera and mic go live), e.g. when the host says yes
+ * to playing them. Refused when the stage is full.
+ */
+export async function bringOnStage(liveId: string, hostId: string, userId: string) {
+  const [seat] = await db.select().from(liveStage).where(and(eq(liveStage.liveId, liveId), eq(liveStage.userId, userId)));
+  if (seat?.status !== "on") {
+    const onCount = await db.$count(liveStage, and(eq(liveStage.liveId, liveId), eq(liveStage.status, "on")));
+    if (onCount >= MAX_ON_STAGE) throw new HttpError(409, "stage_full", "Your stage is full. Take someone off it first.");
+    await db
+      .insert(liveStage)
+      .values({ liveId, userId, status: "on" })
+      .onConflictDoUpdate({ target: [liveStage.liveId, liveStage.userId], set: { status: "on" } });
+  }
+  publish(rooms.user(userId), "stage:accepted", { liveId, host: await hostName(hostId) });
+  await announceStage(liveId);
+}
+
 async function hostName(id: string) {
   const [u] = await db.select({ name: users.name }).from(users).where(eq(users.id, id));
   return u?.name ?? "Host";
@@ -227,7 +245,9 @@ export function liveRoutes() {
     }
     if (tab === "New") where = and(where, gte(lives.startedAt, sql`now() - interval '45 minutes'`))!;
     // Lives where the host is playing a game.
-    if (tab === "Games") where = and(where, eq(lives.category, "Games"))!;
+    if (tab === "Games") {
+      where = and(where, sql`(${lives.category} = 'Games' or exists (select 1 from game_matches gm where gm.live_id = ${lives.id} and gm.status in ('waiting', 'playing')))`)!;
+    }
     // Lives in a PK battle right now.
     if (tab === "PK") {
       where = and(where, sql`${lives.id} in (select live_a from pk_battles where status in ('active', 'punishment') union select live_b from pk_battles where status in ('active', 'punishment'))`)!;

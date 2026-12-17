@@ -4,7 +4,8 @@ import { z } from "zod";
 import { db } from "../db/client.js";
 import { gameMatches, gamePlayers, gameResults, liveStage, lives, users } from "../db/schema.js";
 import { HttpError, notFound } from "../lib/errors.js";
-import { announce, leave, MATCH_GAMES, matchView, MAX_PLAYERS, move, quickMatch, start } from "../lib/matches.js";
+import { announce, leave, MATCH_GAMES, matchView, MAX_PLAYERS, move, quickMatch, start, startSolo } from "../lib/matches.js";
+import { bringOnStage } from "./lives.js";
 import { notify } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { hiddenSet, peopleByIds } from "../lib/views.js";
@@ -71,7 +72,13 @@ export function gameRoutes() {
   router.post("/matches", requireAuth, async (req, res) => {
     const me = currentUserId(req);
     const body = z
-      .object({ game: z.enum(MATCH_GAMES), people: z.array(z.string().uuid()).max(MAX_PLAYERS - 1).default([]), liveId: z.string().uuid().optional() })
+      .object({
+        game: z.enum(MATCH_GAMES),
+        people: z.array(z.string().uuid()).max(MAX_PLAYERS - 1).default([]),
+        liveId: z.string().uuid().optional(),
+        /** In your live with nobody else: play this many computer players. */
+        computers: z.number().int().min(1).max(MAX_PLAYERS - 1).optional(),
+      })
       .parse(req.body);
     const hour = key("matches", me, String(Math.floor(Date.now() / 3_600_000)));
     const n = await redis.incr(hour);
@@ -84,11 +91,17 @@ export function gameRoutes() {
     if (body.liveId) {
       const [live] = await db.select().from(lives).where(eq(lives.id, body.liveId));
       if (!live || live.status !== "live" || live.hostId !== me) throw new HttpError(403, "not_your_live", "You can only start a game in your own live");
-      if (!people.length) throw new HttpError(400, "no_players", "Pick someone on your stage to play with");
+      if (!people.length && !body.computers) throw new HttpError(400, "no_players", "Pick someone on your stage to play with");
       const onStage = await db.select({ userId: liveStage.userId }).from(liveStage).where(and(eq(liveStage.liveId, live.id), eq(liveStage.status, "on"), inArray(liveStage.userId, people)));
       if (onStage.length !== people.length) throw new HttpError(400, "not_on_stage", "Everyone you play with needs to be on your stage");
       const [busy] = await db.select({ id: gameMatches.id }).from(gameMatches).where(and(eq(gameMatches.liveId, live.id), inArray(gameMatches.status, ["waiting", "playing"]))).limit(1);
       if (busy) throw new HttpError(409, "game_on", "There's already a game in this live");
+      // Just you and the computer: dealt now, and anyone can ask to play you.
+      if (!people.length && body.computers) {
+        const solo = await startSolo(me, body.game, body.computers, live.id);
+        publish(rooms.live(live.id), "live:game", { liveId: live.id, id: solo.id, game: solo.game, status: solo.status });
+        return void res.status(201).json(await matchView(solo, me));
+      }
     }
     const match = await db.transaction(async (tx) => {
       const [m] = await tx.insert(gameMatches).values({ game: body.game, hostId: me, liveId: body.liveId ?? null }).returning();
@@ -105,6 +118,97 @@ export function gameRoutes() {
     }
     if (match.liveId) publish(rooms.live(match.liveId), "live:game", { liveId: match.liveId, id: match.id, game: match.game, status: match.status });
     res.status(201).json(await matchView(match, me));
+  });
+
+  /** Hosts playing the computer in their live right now: ask to play them instead. */
+  router.get("/live", async (req, res) => {
+    const game = z.enum(MATCH_GAMES).optional().parse(req.query.game || undefined);
+    const rows = await db
+      .select({ match: gameMatches, live: lives })
+      .from(gameMatches)
+      .innerJoin(lives, eq(lives.id, gameMatches.liveId))
+      .where(and(eq(gameMatches.solo, true), eq(gameMatches.status, "playing"), eq(lives.status, "live"), game ? eq(gameMatches.game, game) : undefined))
+      .orderBy(desc(lives.viewers))
+      .limit(20);
+    const hidden = await hiddenSet(req.userId);
+    const hosts = await peopleByIds(rows.map((r) => r.match.hostId));
+    res.json({
+      games: rows
+        .filter((r) => !hidden.has(r.match.hostId) && r.match.hostId !== req.userId && hosts.has(r.match.hostId))
+        .map((r) => ({ matchId: r.match.id, game: r.match.game, liveId: r.live.id, title: r.live.title, viewers: r.live.viewers, host: hosts.get(r.match.hostId)! })),
+    });
+  });
+
+  /** Ask a host playing the computer in their live to play you instead. */
+  router.post("/matches/:id/ask", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const matchId = parseId(req.params.id, "match");
+    const [m] = await db.select().from(gameMatches).where(eq(gameMatches.id, matchId));
+    if (!m || (await hiddenSet(me)).has(m.hostId)) throw notFound("match");
+    if (!m.solo || m.status !== "playing" || !m.liveId) throw new HttpError(409, "not_open", "This game isn't taking players");
+    if (m.hostId === me) throw new HttpError(400, "own_game", "This is your game");
+    const hour = key("game-asks", me, String(Math.floor(Date.now() / 3_600_000)));
+    const n = await redis.incr(hour);
+    if (n === 1) await redis.expire(hour, 3_600);
+    if (n > 20) throw new HttpError(429, "too_many_asks", "That's a lot of asks. Give hosts a moment to answer.");
+    await db
+      .insert(gamePlayers)
+      .values({ matchId: m.id, userId: me, status: "requested" })
+      .onConflictDoUpdate({ target: [gamePlayers.matchId, gamePlayers.userId], set: { status: "requested", answeredAt: null } });
+    const [row] = await db.update(gameMatches).set({ version: sql`${gameMatches.version} + 1` }).where(eq(gameMatches.id, m.id)).returning();
+    await announce(row!);
+    res.json(await matchView(row!, me));
+  });
+
+  /** The host says yes: the computer game ends, and a real one starts with them on stage. */
+  router.post("/matches/:id/requests/:userId/accept", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const { m } = await matchFor(req.params.id, me);
+    if (m.hostId !== me) throw new HttpError(403, "not_host", "Only the host can answer");
+    const userId = parseId(req.params.userId, "person");
+    const [ask] = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.userId, userId), eq(gamePlayers.status, "requested")));
+    if (!ask) throw new HttpError(404, "no_request", "They're not asking any more");
+    if (!m.solo || m.status !== "playing" || !m.liveId) throw new HttpError(409, "not_open", "This game already ended");
+    const [live] = await db.select().from(lives).where(eq(lives.id, m.liveId));
+    if (!live || live.status !== "live") throw new HttpError(409, "live_ended", "Your live has ended");
+    // On stage first, so their camera is up when the game starts (and a full stage stops here).
+    await bringOnStage(live.id, me, userId);
+    const { old, next } = await db.transaction(async (tx) => {
+      const [old] = await tx
+        .update(gameMatches)
+        .set({ status: "cancelled", endedAt: new Date(), turnDeadline: null, version: sql`${gameMatches.version} + 1` })
+        .where(and(eq(gameMatches.id, m.id), eq(gameMatches.status, "playing")))
+        .returning();
+      if (!old) throw new HttpError(409, "not_open", "This game already ended");
+      await tx.update(gamePlayers).set({ status: "declined", answeredAt: new Date() }).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.status, "requested")));
+      const [next] = await tx.insert(gameMatches).values({ game: m.game, hostId: me, liveId: live.id }).returning();
+      await tx.insert(gamePlayers).values([
+        { matchId: next!.id, userId: me, status: "joined", answeredAt: new Date(Date.now() - 1) },
+        { matchId: next!.id, userId, status: "joined", answeredAt: new Date() },
+      ]);
+      return { old: old!, next: next! };
+    });
+    await announce(old);
+    const started = (await start(next.id)) ?? next;
+    publish(rooms.live(live.id), "live:game", { liveId: live.id, id: started.id, game: started.game, status: started.status });
+    await notify(
+      { userId, actorId: me, kind: "game", text: `said yes to playing ${NAMES[m.game]} with you`, target: { match: started.id } },
+      { title: `🎲 You're playing ${NAMES[m.game]} live`, body: "Your game is starting on their stage", group: `match-${started.id}` },
+    );
+    res.json(await matchView(started, me));
+  });
+
+  router.post("/matches/:id/requests/:userId/decline", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const { m } = await matchFor(req.params.id, me);
+    if (m.hostId !== me) throw new HttpError(403, "not_host", "Only the host can answer");
+    const userId = parseId(req.params.userId, "person");
+    await db.update(gamePlayers).set({ status: "declined", answeredAt: new Date() }).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.userId, userId), eq(gamePlayers.status, "requested")));
+    const [row] = await db.update(gameMatches).set({ version: sql`${gameMatches.version} + 1` }).where(eq(gameMatches.id, m.id)).returning();
+    await announce(row!);
+    // They're no longer in the list announce() goes to.
+    publish(rooms.user(userId), "match", { id: m.id, version: row!.version, status: row!.status });
+    res.json(await matchView(row!, me));
   });
 
   /** Play anyone: pairs you with someone else looking for this game, or puts you first in line. */
@@ -218,7 +322,14 @@ export function gameRoutes() {
 
   router.post("/matches/:id/leave", requireAuth, async (req, res) => {
     const me = currentUserId(req);
-    const { m } = await matchFor(req.params.id, me);
+    const { m, p } = await matchFor(req.params.id, me);
+    // Asked to play and changed your mind: just withdraw the ask.
+    if (p.status === "requested") {
+      await db.update(gamePlayers).set({ status: "declined", answeredAt: new Date() }).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.userId, me)));
+      const [row] = await db.update(gameMatches).set({ version: sql`${gameMatches.version} + 1` }).where(eq(gameMatches.id, m.id)).returning();
+      await announce(row!);
+      return void res.json(await fresh(m.id, me));
+    }
     if (m.status === "waiting" || m.status === "playing") await leave(m.id, me);
     res.json(await fresh(m.id, me));
   });

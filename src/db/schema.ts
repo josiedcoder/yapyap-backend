@@ -455,6 +455,8 @@ export const gameMatches = pgTable(
     winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
     /** Quick match: anyone looking for this game can take the empty seat (until it's taken). */
     open: boolean("open").notNull().default(false),
+    /** A host playing the computer in their live: it doesn't count in Rankings, and anyone can ask to play them. */
+    solo: boolean("solo").notNull().default(false),
     /** Played in this live: everyone watching sees the table, with every hand hidden. */
     liveId: uuid("live_id").references(() => lives.id, { onDelete: "set null" }),
     createdAt: createdAt(),
@@ -469,7 +471,7 @@ export const gameMatches = pgTable(
   ],
 );
 
-export const matchPlayerStatus = pgEnum("match_player_status", ["invited", "joined", "declined", "left"]);
+export const matchPlayerStatus = pgEnum("match_player_status", ["invited", "joined", "declined", "left", "requested"]);
 
 /** Who's asked into a match and how they answered. "left" mid-game: the computer plays their seat. */
 export const gamePlayers = pgTable(
