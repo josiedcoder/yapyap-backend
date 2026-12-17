@@ -3,6 +3,7 @@ import { db } from "../db/client.js";
 import { gameMatches, gamePlayers, gameResults, users } from "../db/schema.js";
 import { basketballBot, basketballReplayMs, createBasketball, rotateBasketball, shoot as shootBasketball, type BasketballState } from "../games/basketball.js";
 import { bowl, bowlingBot, bowlingReplayMs, createBowling, rotateBowling, type BowlingState } from "../games/bowling.js";
+import { createGolf, golfBot, golfReplayMs, rotateGolf, stroke as strokeGolf, type GolfState } from "../games/golf.js";
 import { applyLudo, createLudo, ludoBot, type Color, type LudoAction, type LudoState } from "../games/ludo.js";
 import { newSeed, randomFrom } from "../games/rng.js";
 import { botMove, deal, goMarket, play, type Shape, type WhotState } from "../games/whot.js";
@@ -15,7 +16,7 @@ import { peopleByIds, type Person } from "./views.js";
 // uses, so nobody can fake a roll or peek at a hand. Each player is sent their own view of
 // the table, turned so they are seat 0 ("you"), with other hands and the dice seed hidden.
 
-export const MATCH_GAMES = ["ludo", "whot", "basketball", "bowling"] as const;
+export const MATCH_GAMES = ["ludo", "whot", "basketball", "bowling", "golf"] as const;
 export type MatchGame = (typeof MATCH_GAMES)[number];
 export const MAX_PLAYERS = 4;
 /** Seats at the table: Pool is one against one. */
@@ -47,9 +48,10 @@ export type MatchAction =
   | { type: "play"; cardId: string; request?: Shape }
   | { type: "market" }
   | { type: "shoot"; vx: number; vy: number }
-  | { type: "bowl"; x: number; vx: number; vy: number; spin: number };
+  | { type: "bowl"; x: number; vx: number; vy: number; spin: number }
+  | { type: "putt"; vx: number; vy: number };
 
-type State = LudoState | WhotState | BasketballState | BowlingState;
+type State = LudoState | WhotState | BasketballState | BowlingState | GolfState;
 
 /**
  * Sports games played a shot at a time. The shot's outcome is worked out by the same physics
@@ -84,6 +86,15 @@ const SHOT_GAMES: Partial<Record<MatchGame, ShotRules>> = {
     rotate: (s, seat) => rotateBowling(s as BowlingState, seat),
     replayMs: (s) => bowlingReplayMs(s as BowlingState),
     players: (s) => (s as BowlingState).players,
+  },
+  golf: {
+    max: 4,
+    create: (n, seed) => createGolf(n, seed),
+    apply: (s, seat, a) => (a.type === "putt" ? strokeGolf(s as GolfState, seat, a) : s),
+    bot: (s, seat) => golfBot(s as GolfState, seat, 0.55),
+    rotate: (s, seat) => rotateGolf(s as GolfState, seat),
+    replayMs: (s) => golfReplayMs(s as GolfState),
+    players: (s) => (s as GolfState).players,
   },
 };
 const replayMs = (game: MatchGame, s: State) => SHOT_GAMES[game]?.replayMs(s) ?? 0;
