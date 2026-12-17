@@ -103,6 +103,14 @@ function viewState(game: MatchGame, s: State, mySeat: number): unknown {
   };
 }
 
+/** Someone watching a match in a live: the table as the host sits, with every hand face down. */
+function watchState(game: MatchGame, s: State): unknown {
+  const v = viewState(game, s, 0) as Record<string, unknown>;
+  if (game === "ludo") return v;
+  const w = s as WhotState;
+  return { ...v, hands: w.hands.map((h, i) => Array.from({ length: h.length }, (_, k) => ({ id: `hidden-${i}-${k}`, shape: "circle", n: 0 }))) };
+}
+
 export type MatchPlayer = { person: Person; status: PlayerRow["status"]; seat: number | null; bot: boolean; host: boolean };
 
 export async function matchView(m: Match, viewer: string) {
@@ -142,7 +150,10 @@ export async function matchView(m: Match, viewer: string) {
     me: mine?.status ?? null,
     players: players.filter((p) => p.person),
     deadline: m.status === "playing" ? (m.turnDeadline?.toISOString() ?? null) : null,
-    state: m.state && mySeat >= 0 ? viewState(m.game, m.state as State, mySeat) : null,
+    state: m.state && mySeat >= 0 ? viewState(m.game, m.state as State, mySeat) : m.state && m.liveId ? watchState(m.game, m.state as State) : null,
+    /** You're watching (in a live), not playing: seat 0 is the host, and no hand is shown. */
+    watching: mySeat < 0 && !!m.liveId && !!m.state,
+    liveId: m.liveId,
     winner: m.winnerId ? (people.get(m.winnerId) ?? null) : null,
     /** A quick match still looking for a second player. */
     open: m.open,
@@ -153,7 +164,9 @@ export async function matchView(m: Match, viewer: string) {
 /* ---------- changes ---------- */
 
 /** Tells everyone in the match that it changed; their apps fetch their own view. */
-export async function announce(m: Pick<Match, "id" | "version" | "status">) {
+export async function announce(m: Pick<Match, "id" | "version" | "status"> & { liveId?: string | null }) {
+  // Everyone watching the live fetches the table too.
+  if (m.liveId) publish(rooms.live(m.liveId), "match", { id: m.id, version: m.version, status: m.status, liveId: m.liveId });
   const rows = await db.select({ userId: gamePlayers.userId, status: gamePlayers.status }).from(gamePlayers).where(eq(gamePlayers.matchId, m.id));
   for (const r of rows) if (r.status !== "declined") publish(rooms.user(r.userId), "match", { id: m.id, version: m.version, status: m.status });
 }

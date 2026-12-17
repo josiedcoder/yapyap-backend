@@ -2,13 +2,14 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { gameMatches, gamePlayers, gameResults, users } from "../db/schema.js";
+import { gameMatches, gamePlayers, gameResults, liveStage, lives, users } from "../db/schema.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { announce, leave, MATCH_GAMES, matchView, MAX_PLAYERS, move, quickMatch, start } from "../lib/matches.js";
 import { notify } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { hiddenSet, peopleByIds } from "../lib/views.js";
 import { logger } from "../logger.js";
+import { publish, rooms } from "../realtime/publish.js";
 import { key, redis } from "../redis.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 
@@ -69,7 +70,9 @@ export function gameRoutes() {
    */
   router.post("/matches", requireAuth, async (req, res) => {
     const me = currentUserId(req);
-    const body = z.object({ game: z.enum(MATCH_GAMES), people: z.array(z.string().uuid()).max(MAX_PLAYERS - 1).default([]) }).parse(req.body);
+    const body = z
+      .object({ game: z.enum(MATCH_GAMES), people: z.array(z.string().uuid()).max(MAX_PLAYERS - 1).default([]), liveId: z.string().uuid().optional() })
+      .parse(req.body);
     const hour = key("matches", me, String(Math.floor(Date.now() / 3_600_000)));
     const n = await redis.incr(hour);
     if (n === 1) await redis.expire(hour, 3_600);
@@ -77,8 +80,18 @@ export function gameRoutes() {
     const blocked = await hiddenSet(me);
     const people = [...(await peopleByIds(body.people.filter((p) => p !== me && !blocked.has(p)))).keys()];
     if (body.people.length && !people.length) throw new HttpError(400, "no_players", "Pick someone to play with");
+    // A game in your live: you play with people on your stage, and everyone watching sees the table.
+    if (body.liveId) {
+      const [live] = await db.select().from(lives).where(eq(lives.id, body.liveId));
+      if (!live || live.status !== "live" || live.hostId !== me) throw new HttpError(403, "not_your_live", "You can only start a game in your own live");
+      if (!people.length) throw new HttpError(400, "no_players", "Pick someone on your stage to play with");
+      const onStage = await db.select({ userId: liveStage.userId }).from(liveStage).where(and(eq(liveStage.liveId, live.id), eq(liveStage.status, "on"), inArray(liveStage.userId, people)));
+      if (onStage.length !== people.length) throw new HttpError(400, "not_on_stage", "Everyone you play with needs to be on your stage");
+      const [busy] = await db.select({ id: gameMatches.id }).from(gameMatches).where(and(eq(gameMatches.liveId, live.id), inArray(gameMatches.status, ["waiting", "playing"]))).limit(1);
+      if (busy) throw new HttpError(409, "game_on", "There's already a game in this live");
+    }
     const match = await db.transaction(async (tx) => {
-      const [m] = await tx.insert(gameMatches).values({ game: body.game, hostId: me }).returning();
+      const [m] = await tx.insert(gameMatches).values({ game: body.game, hostId: me, liveId: body.liveId ?? null }).returning();
       await tx.insert(gamePlayers).values([
         { matchId: m!.id, userId: me, status: "joined", answeredAt: new Date() },
         ...people.map((userId) => ({ matchId: m!.id, userId, status: "invited" as const })),
@@ -90,6 +103,7 @@ export function gameRoutes() {
         people.map((userId) => ({ userId, actorId: me, kind: "game" as const, text: `wants to play ${NAMES[body.game]} with you`, target: { match: match.id } })),
       );
     }
+    if (match.liveId) publish(rooms.live(match.liveId), "live:game", { liveId: match.liveId, id: match.id, game: match.game, status: match.status });
     res.status(201).json(await matchView(match, me));
   });
 
@@ -121,14 +135,20 @@ export function gameRoutes() {
     return matchView(m!, me);
   };
 
-  router.get("/matches/:id", requireAuth, async (req, res) => {
-    const me = currentUserId(req);
+  router.get("/matches/:id", async (req, res) => {
     const matchId = parseId(req.params.id, "match");
     const [m] = await db.select().from(gameMatches).where(eq(gameMatches.id, matchId));
     if (!m) throw notFound("match");
+    // Signed out, you can still watch a game in a live.
+    if (!req.userId) {
+      if (!m.liveId) throw new HttpError(401, "unauthenticated", "Sign in to see this match");
+      return void res.json(await matchView(m, ""));
+    }
+    const me = req.userId;
     const [p] = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.userId, me)));
-    // Someone with the link who isn't in it yet sees the waiting room and can join.
-    if (!p && (m.status !== "waiting" || (await hiddenSet(me)).has(m.hostId))) throw notFound("match");
+    // Someone with the link who isn't in it yet sees the waiting room and can join;
+    // a game played in a live can be watched by anyone in it.
+    if (!p && ((m.status !== "waiting" && !m.liveId) || (await hiddenSet(me)).has(m.hostId))) throw notFound("match");
     res.json(await matchView(m, me));
   });
 
@@ -138,6 +158,7 @@ export function gameRoutes() {
     const matchId = parseId(req.params.id, "match");
     const [m] = await db.select().from(gameMatches).where(eq(gameMatches.id, matchId));
     if (!m || (await hiddenSet(me)).has(m.hostId)) throw notFound("match");
+    if (m.liveId) throw new HttpError(403, "live_game", "The host picks who plays from their stage");
     if (m.status !== "waiting") throw new HttpError(409, "not_waiting", m.status === "playing" ? "This match already started" : "This match has ended");
     const joined = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.status, "joined")));
     if (!joined.some((j) => j.userId === me)) {

@@ -4,10 +4,11 @@ import { Router } from "express";
 import { z } from "zod";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
-import { follows, giftSends, houseMembers, houses, liveMessages, liveStage, lives, users } from "../db/schema.js";
+import { follows, gameMatches, giftSends, houseMembers, houses, liveMessages, liveStage, lives, users } from "../db/schema.js";
 import { callsService } from "../lib/calls-service.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { compact } from "../lib/format.js";
+import { announce } from "../lib/matches.js";
 import { giftById, GOLD_VALUE_NGN, isPremiumGift } from "../lib/gifts.js";
 import { requirePremium } from "../lib/premium.js";
 import { notify, pushOnly } from "../lib/notify.js";
@@ -134,6 +135,17 @@ async function announceStage(liveId: string) {
   publish(rooms.live(liveId), "live:stage", { liveId, ...(await stageOf(liveId)) });
 }
 
+/** The game being played in a live right now (or that just finished, so its result shows). */
+async function gameIn(liveId: string) {
+  const [m] = await db
+    .select({ id: gameMatches.id, game: gameMatches.game, status: gameMatches.status })
+    .from(gameMatches)
+    .where(and(eq(gameMatches.liveId, liveId), sql`(${gameMatches.status} in ('waiting', 'playing') or (${gameMatches.status} = 'done' and ${gameMatches.endedAt} > now() - interval '2 minutes'))`))
+    .orderBy(desc(gameMatches.createdAt))
+    .limit(1);
+  return m ?? null;
+}
+
 /** Ends a live once: tells everyone, then closes the media room. */
 export async function endLive(liveId: string) {
   const [ended] = await db
@@ -143,6 +155,14 @@ export async function endLive(liveId: string) {
     .returning();
   if (!ended) return null;
   await db.delete(liveStage).where(eq(liveStage.liveId, liveId));
+  // A game nobody started yet goes with the live; one being played carries on in the app.
+  await db
+    .update(gameMatches)
+    .set({ status: "cancelled", endedAt: new Date(), version: sql`${gameMatches.version} + 1` })
+    .where(and(eq(gameMatches.liveId, liveId), eq(gameMatches.status, "waiting")))
+    .returning()
+    .then((rows) => Promise.all(rows.map((m) => announce(m))))
+    .catch((err) => logger.error({ err }, "cancelling the live's game failed"));
   await endPkFor(liveId).catch((err) => logger.error({ err }, "ending the PK failed"));
   publish(rooms.live(liveId), "live:ended", { liveId });
   if (!ended.demo) setTimeout(() => void callsService.closeRoom(liveId).catch(() => {}), 4000).unref();
@@ -243,6 +263,7 @@ export function liveRoutes() {
       messages: recent.reverse().map((m) => ({ id: m.id, kind: m.kind, text: m.text, user: m.userId ? authors.get(m.userId) ?? null : null })),
       stage: { on: stage.on, requests: viewer === live.hostId ? stage.requests : [], invited: viewer === live.hostId ? stage.invited : [] },
       myStage: mine?.status ?? null,
+      game: await gameIn(live.id),
       summary: live.status === "ended" ? await summaryOf(live) : null,
     });
   });

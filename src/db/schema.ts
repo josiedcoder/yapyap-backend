@@ -455,6 +455,8 @@ export const gameMatches = pgTable(
     winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
     /** Quick match: anyone looking for this game can take the empty seat (until it's taken). */
     open: boolean("open").notNull().default(false),
+    /** Played in this live: everyone watching sees the table, with every hand hidden. */
+    liveId: uuid("live_id").references(() => lives.id, { onDelete: "set null" }),
     createdAt: createdAt(),
     startedAt: timestamp("started_at", { withTimezone: true }),
     endedAt: timestamp("ended_at", { withTimezone: true }),
@@ -463,6 +465,7 @@ export const gameMatches = pgTable(
     index("game_matches_clock_idx").on(t.status, t.turnDeadline),
     index("game_matches_host_idx").on(t.hostId, t.createdAt),
     index("game_matches_open_idx").on(t.game, t.status, t.open),
+    index("game_matches_live_idx").on(t.liveId, t.createdAt),
   ],
 );
 
