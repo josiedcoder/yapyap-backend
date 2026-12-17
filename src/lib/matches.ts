@@ -1,6 +1,7 @@
 import { and, asc, eq, gt, inArray, lt, ne, notInArray, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { gameMatches, gamePlayers, gameResults, users } from "../db/schema.js";
+import { basketballBot, basketballReplayMs, createBasketball, rotateBasketball, shoot as shootBasketball, type BasketballState } from "../games/basketball.js";
 import { applyLudo, createLudo, ludoBot, type Color, type LudoAction, type LudoState } from "../games/ludo.js";
 import { newSeed, randomFrom } from "../games/rng.js";
 import { botMove, deal, goMarket, play, type Shape, type WhotState } from "../games/whot.js";
@@ -13,9 +14,11 @@ import { peopleByIds, type Person } from "./views.js";
 // uses, so nobody can fake a roll or peek at a hand. Each player is sent their own view of
 // the table, turned so they are seat 0 ("you"), with other hands and the dice seed hidden.
 
-export const MATCH_GAMES = ["ludo", "whot"] as const;
+export const MATCH_GAMES = ["ludo", "whot", "basketball"] as const;
 export type MatchGame = (typeof MATCH_GAMES)[number];
 export const MAX_PLAYERS = 4;
+/** Seats at the table: Pool is one against one. */
+export const maxPlayers = (game: MatchGame) => (SHOT_GAMES[game]?.max ?? MAX_PLAYERS);
 /** How long a turn waits before the computer plays it for you. */
 export const TURN_SECONDS = 30;
 /** How long the computer takes over its turn in a solo game, so people watching can follow along. */
@@ -41,21 +44,54 @@ export type MatchAction =
   | { type: "roll" }
   | { type: "move"; token: number }
   | { type: "play"; cardId: string; request?: Shape }
-  | { type: "market" };
+  | { type: "market" }
+  | { type: "shoot"; vx: number; vy: number };
 
-type State = LudoState | WhotState;
+type State = LudoState | WhotState | BasketballState;
+
+/**
+ * Sports games played a shot at a time. The shot's outcome is worked out by the same physics
+ * the app uses, step by step, so everyone sees the same ball. Nothing is hidden, so each
+ * player's view is just the table turned to face them.
+ */
+type ShotRules = {
+  max: number;
+  create: (players: number, seed: number) => State;
+  apply: (s: State, seat: number, a: MatchAction) => State;
+  bot: (s: State, seat: number) => MatchAction;
+  rotate: (s: State, seat: number) => State;
+  /** How long the last shot takes to watch. */
+  replayMs: (s: State) => number;
+  players: (s: State) => number;
+};
+const SHOT_GAMES: Partial<Record<MatchGame, ShotRules>> = {
+  basketball: {
+    max: 4,
+    create: (n, seed) => createBasketball(n, seed),
+    apply: (s, seat, a) => (a.type === "shoot" ? shootBasketball(s as BasketballState, seat, a) : s),
+    bot: (s, seat) => basketballBot(s as BasketballState, seat, 0.55),
+    rotate: (s, seat) => rotateBasketball(s as BasketballState, seat),
+    replayMs: (s) => basketballReplayMs(s as BasketballState),
+    players: (s) => (s as BasketballState).players,
+  },
+};
+const replayMs = (game: MatchGame, s: State) => SHOT_GAMES[game]?.replayMs(s) ?? 0;
 
 const seatColors: Record<number, Color[]> = { 2: ["blue", "green"], 3: ["blue", "red", "green"], 4: ["blue", "red", "green", "yellow"] };
 
 function startState(game: MatchGame, players: number): State {
   const seed = newSeed();
+  const shot = SHOT_GAMES[game];
+  if (shot) return shot.create(players, seed);
   return game === "ludo" ? createLudo(seatColors[players]!, seed) : deal(players, 5, randomFrom(seed));
 }
 
 /** The next state, or null when the move isn't allowed right now. */
 function apply(game: MatchGame, s: State, seat: number, a: MatchAction): State | null {
   let next: State;
-  if (game === "ludo") {
+  const shot = SHOT_GAMES[game];
+  if (shot) next = shot.apply(s, seat, a);
+  else if (game === "ludo") {
     if (a.type !== "roll" && a.type !== "move") return null;
     next = applyLudo(s as LudoState, seat, a as LudoAction);
   } else {
@@ -67,6 +103,8 @@ function apply(game: MatchGame, s: State, seat: number, a: MatchAction): State |
 }
 
 function botAction(game: MatchGame, s: State, seat: number): MatchAction {
+  const shot = SHOT_GAMES[game];
+  if (shot) return shot.bot(s, seat);
   if (game === "ludo") return ludoBot(s as LudoState, seat);
   const m = botMove(s as WhotState, seat);
   return m.cardId ? { type: "play", cardId: m.cardId, request: m.request } : { type: "market" };
@@ -75,7 +113,9 @@ function botAction(game: MatchGame, s: State, seat: number): MatchAction {
 /** Plays out a seat's whole turn for them (a Ludo turn can be a roll, a move and a bonus roll). */
 function playTurnFor(game: MatchGame, s: State, seat: number): State {
   let state = s;
-  for (let i = 0; i < 12 && state.winner === undefined && state.turn === seat; i++) {
+  // In the sports games the computer takes one shot at a time, so people can watch each.
+  const most = SHOT_GAMES[game] ? 1 : 12;
+  for (let i = 0; i < most && state.winner === undefined && state.turn === seat; i++) {
     const next = apply(game, state, seat, botAction(game, state, seat));
     if (!next) break;
     state = next;
@@ -86,6 +126,8 @@ function playTurnFor(game: MatchGame, s: State, seat: number): State {
 /* ---------- each player's view ---------- */
 
 function viewState(game: MatchGame, s: State, mySeat: number): unknown {
+  const shot = SHOT_GAMES[game];
+  if (shot) return shot.rotate(s, mySeat);
   const n = game === "ludo" ? (s as LudoState).colors.length : (s as WhotState).hands.length;
   const rot = (seat: number) => (seat - mySeat + n) % n;
   const from = (i: number) => (i + mySeat) % n;
@@ -116,7 +158,7 @@ function viewState(game: MatchGame, s: State, mySeat: number): unknown {
 /** Someone watching a match in a live: the table as the host sits, with every hand face down. */
 function watchState(game: MatchGame, s: State): unknown {
   const v = viewState(game, s, 0) as Record<string, unknown>;
-  if (game === "ludo") return v;
+  if (game === "ludo" || SHOT_GAMES[game]) return v;
   const w = s as WhotState;
   return { ...v, hands: w.hands.map((h, i) => Array.from({ length: h.length }, (_, k) => ({ id: `hidden-${i}-${k}`, shape: "circle", n: 0 }))) };
 }
@@ -236,11 +278,14 @@ async function save(tx: Tx, m: Match, state: State) {
     return row!;
   }
   for (let i = 0; i < 40 && s.winner === undefined && gone.has(s.turn); i++) s = playTurnFor(m.game, s, s.turn);
-  const winner = s.winner !== undefined ? (seats[s.winner] ?? null) : null;
+  // -1 is a tie (the sports games can end level).
+  const tie = s.winner === -1;
+  const winner = s.winner !== undefined && !tie ? (seats[s.winner] ?? null) : null;
   const winnerId = winner && !isCpu(winner) ? winner : null;
   const done = s.winner !== undefined;
   // The computer's (and sample players') turns come round quickly, but not so fast nobody watching can follow.
-  const next = done ? null : new Date(Date.now() + ((await quickSeat(tx, m, seats[s.turn] ?? "")) ? CPU_MS : TURN_SECONDS * 1000));
+  // Sports games also wait for the last shot to finish playing out on screen.
+  const next = done ? null : new Date(Date.now() + replayMs(m.game, s) + ((await quickSeat(tx, m, seats[s.turn] ?? "")) ? CPU_MS : TURN_SECONDS * 1000));
   const [row] = await tx
     .update(gameMatches)
     .set({
@@ -253,7 +298,7 @@ async function save(tx: Tx, m: Match, state: State) {
     .returning();
   // Games against the computer are practice: they don't count in Rankings.
   if (done && m.seats && !m.solo) {
-    const results = m.seats.filter((id, i) => !gone.has(i) || id === winnerId).map((userId) => ({ userId, game: m.game, result: userId === winnerId ? ("win" as const) : ("loss" as const) }));
+    const results = m.seats.filter((id, i) => !gone.has(i) || id === winnerId).map((userId) => ({ userId, game: m.game, result: tie ? ("draw" as const) : userId === winnerId ? ("win" as const) : ("loss" as const) }));
     if (results.length) await tx.insert(gameResults).values(results);
   }
   return row!;
@@ -295,7 +340,7 @@ export async function start(id: string) {
       .from(gamePlayers)
       .where(and(eq(gamePlayers.matchId, id), eq(gamePlayers.status, "joined")))
       .orderBy(asc(gamePlayers.answeredAt));
-    const seats = [m.hostId, ...joined.map((j) => j.userId).filter((u) => u !== m.hostId)].slice(0, MAX_PLAYERS);
+    const seats = [m.hostId, ...joined.map((j) => j.userId).filter((u) => u !== m.hostId)].slice(0, maxPlayers(m.game));
     if (seats.length < 2) throw new MatchError("not_enough", "Wait for at least one person to join", 409);
     const [r] = await tx
       .update(gameMatches)

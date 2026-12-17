@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db } from "../db/client.js";
 import { gameMatches, gamePlayers, gameResults, liveStage, lives, users } from "../db/schema.js";
 import { HttpError, notFound } from "../lib/errors.js";
-import { announce, leave, MATCH_GAMES, matchView, MAX_PLAYERS, move, quickMatch, start, startSolo } from "../lib/matches.js";
+import { announce, leave, MATCH_GAMES, matchView, MAX_PLAYERS, maxPlayers, move, quickMatch, start, startSolo } from "../lib/matches.js";
 import { bringOnStage } from "./lives.js";
 import { notify } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
@@ -15,7 +15,7 @@ import { key, redis } from "../redis.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 
 /** Games that report a winner. The ids match the app's. */
-export const RANKED_GAMES = ["ludo", "whot", "chess", "checkers", "penalty", "snakes", "draw", "truth-dare"] as const;
+export const RANKED_GAMES = ["ludo", "whot", "chess", "checkers", "penalty", "snakes", "draw", "truth-dare", "basketball"] as const;
 
 export function gameRoutes() {
   const router = Router();
@@ -35,7 +35,7 @@ export function gameRoutes() {
 
   /* ---------- online matches ---------- */
 
-  const NAMES: Record<(typeof MATCH_GAMES)[number], string> = { ludo: "Ludo", whot: "Whot" };
+  const NAMES: Record<(typeof MATCH_GAMES)[number], string> = { ludo: "Ludo", whot: "Whot", basketball: "Basketball Shootout" };
 
   /** Requests to you, and matches you're in that are waiting or being played. */
   router.get("/requests", requireAuth, async (req, res) => {
@@ -87,6 +87,8 @@ export function gameRoutes() {
     const blocked = await hiddenSet(me);
     const people = [...(await peopleByIds(body.people.filter((p) => p !== me && !blocked.has(p)))).keys()];
     if (body.people.length && !people.length) throw new HttpError(400, "no_players", "Pick someone to play with");
+    const seats = maxPlayers(body.game);
+    if (people.length > seats - 1 || (body.computers ?? 0) > seats - 1) throw new HttpError(400, "too_many_players", `${NAMES[body.game]} is for up to ${seats} players`);
     // A game in your live: you play with people on your stage, and everyone watching sees the table.
     if (body.liveId) {
       const [live] = await db.select().from(lives).where(eq(lives.id, body.liveId));
@@ -266,7 +268,7 @@ export function gameRoutes() {
     if (m.status !== "waiting") throw new HttpError(409, "not_waiting", m.status === "playing" ? "This match already started" : "This match has ended");
     const joined = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.status, "joined")));
     if (!joined.some((j) => j.userId === me)) {
-      if (joined.length >= MAX_PLAYERS) throw new HttpError(409, "full", "This match is full");
+      if (joined.length >= maxPlayers(m.game)) throw new HttpError(409, "full", "This match is full");
       await db
         .insert(gamePlayers)
         .values({ matchId: m.id, userId: me, status: "joined", answeredAt: new Date() })
@@ -288,7 +290,7 @@ export function gameRoutes() {
     if (m.status !== "waiting") throw new HttpError(409, "not_waiting", m.status === "playing" ? "This match already started" : "This request has ended");
     if (p.status !== "joined") {
       const joined = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.status, "joined")));
-      if (joined.length >= MAX_PLAYERS) throw new HttpError(409, "full", "This match is full");
+      if (joined.length >= maxPlayers(m.game)) throw new HttpError(409, "full", "This match is full");
       await db.update(gamePlayers).set({ status: "joined", answeredAt: new Date() }).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.userId, me)));
       const [row] = await db.update(gameMatches).set({ version: m.version + 1 }).where(eq(gameMatches.id, m.id)).returning();
       await announce(row!);
@@ -345,6 +347,7 @@ export function gameRoutes() {
           z.object({ type: z.literal("move"), token: z.number().int().min(0).max(3) }),
           z.object({ type: z.literal("play"), cardId: z.string().max(20), request: z.enum(["circle", "triangle", "cross", "square", "star"]).optional() }),
           z.object({ type: z.literal("market") }),
+          z.object({ type: z.literal("shoot"), vx: z.number().finite(), vy: z.number().finite() }),
         ]),
       })
       .parse(req.body);
