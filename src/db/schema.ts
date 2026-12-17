@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
   index,
   integer,
@@ -172,9 +173,21 @@ export const housePosts = pgTable(
     question: text("question"),
     options: jsonb("options").$type<string[]>(),
     closesAt: timestamp("closes_at", { withTimezone: true }),
+    /** The message this one answers; kept as a quote above it. */
+    replyTo: uuid("reply_to").references((): AnyPgColumn => housePosts.id, { onDelete: "set null" }),
     createdAt: createdAt(),
   },
   (t) => [index("house_posts_house_idx").on(t.houseId, t.createdAt)],
+);
+
+export const housePostLikes = pgTable(
+  "house_post_likes",
+  {
+    postId: uuid("post_id").notNull().references(() => housePosts.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.postId, t.userId] })],
 );
 
 export const pollVotes = pgTable(

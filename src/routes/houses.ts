@@ -2,14 +2,14 @@ import { and, desc, eq, gt, inArray, isNotNull, ne, notInArray, or, sql } from "
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { houseMembers, housePosts, houses, lives, pollVotes, users } from "../db/schema.js";
+import { houseMembers, housePostLikes, housePosts, houses, lives, pollVotes, users } from "../db/schema.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { clockTime, compact } from "../lib/format.js";
 import { notify } from "../lib/notify.js";
 import { sendPush } from "../lib/push.js";
 import { logger } from "../logger.js";
 import { claimUpload } from "../lib/uploads.js";
-import { hiddenSet, peopleByIds } from "../lib/views.js";
+import { followingSet, hiddenSet, peopleByIds } from "../lib/views.js";
 import { liveViews } from "./lives.js";
 import { announceWallet, earnStars, spendCoins } from "../lib/wallet.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
@@ -189,7 +189,7 @@ const NOTIFY_EVERY_MINUTES = 10;
  * phones get a push, one per house until they've read it (or one per 10 minutes while it waits).
  * Muted members and anyone reading the chat right now get no push. Never throws.
  */
-async function tellMembers(house: HouseRow, post: PostRow, authorName: string) {
+async function tellMembers(house: HouseRow, post: PostRow, authorName: string, skip: string[] = []) {
   try {
     const members = await db
       .select({ id: houseMembers.userId, muted: houseMembers.muted, lastReadAt: houseMembers.lastReadAt, notifiedAt: houseMembers.notifiedAt })
@@ -203,7 +203,7 @@ async function tellMembers(house: HouseRow, post: PostRow, authorName: string) {
     );
     const now = Date.now();
     const due = members
-      .filter((m) => !m.muted && m.lastReadAt.getTime() < now - READING_SECONDS * 1000)
+      .filter((m) => !m.muted && !skip.includes(m.id) && m.lastReadAt.getTime() < now - READING_SECONDS * 1000)
       .filter((m) => !m.notifiedAt || m.notifiedAt <= m.lastReadAt || m.notifiedAt.getTime() < now - NOTIFY_EVERY_MINUTES * 60000)
       .map((m) => m.id);
     // Polls also go in the bell, so a vote isn't missed when the push was held back.
@@ -252,8 +252,17 @@ export function listable(h: { hidden: boolean; joined: boolean; isHost: boolean;
   return !h.hidden || h.joined || h.isHost || !!h.requested || !!h.declined;
 }
 
+/** A short line for a message: what a reply quotes and what a notification says. */
+function snippet(p: Pick<PostRow, "kind" | "text" | "question">) {
+  const t = p.kind === "poll" ? `📊 ${p.question ?? ""}` : p.kind === "photo" ? `📷 ${p.text || "Photo"}` : (p.text ?? "");
+  return t.length > 90 ? `${t.slice(0, 89)}…` : t;
+}
+
 async function postViews(rows: PostRow[], viewer?: string) {
-  const people = await peopleByIds(rows.map((r) => r.userId ?? ""));
+  const ids = rows.map((r) => r.id);
+  const replyIds = [...new Set(rows.map((r) => r.replyTo).filter((x): x is string => !!x))];
+  const quoted = replyIds.length ? await db.select().from(housePosts).where(inArray(housePosts.id, replyIds)) : [];
+  const people = await peopleByIds([...rows.map((r) => r.userId ?? ""), ...quoted.map((q) => q.userId ?? "")]);
   const pollIds = rows.filter((r) => r.kind === "poll").map((r) => r.id);
   const votes = pollIds.length
     ? await db
@@ -266,15 +275,31 @@ async function postViews(rows: PostRow[], viewer?: string) {
     viewer && pollIds.length
       ? await db.select().from(pollVotes).where(and(eq(pollVotes.userId, viewer), inArray(pollVotes.postId, pollIds)))
       : [];
+  const likes = ids.length
+    ? await db
+        .select({ postId: housePostLikes.postId, n: sql<number>`count(*)::int`, mine: sql<boolean>`bool_or(${housePostLikes.userId} = ${viewer ?? null})` })
+        .from(housePostLikes)
+        .where(inArray(housePostLikes.postId, ids))
+        .groupBy(housePostLikes.postId)
+    : [];
   return rows.map((r) => {
     const base = { id: r.id, kind: r.kind, time: clockTime(r.createdAt), at: r.createdAt.toISOString() };
     const by = r.userId ? (people.get(r.userId) ?? null) : null;
     if (r.kind === "system") return { ...base, text: r.text ?? "" };
+    const l = likes.find((x) => x.postId === r.id);
+    const q = r.replyTo ? quoted.find((x) => x.id === r.replyTo) : undefined;
+    const social = {
+      by,
+      mine: !!viewer && r.userId === viewer,
+      likes: l?.n ?? 0,
+      liked: !!l?.mine,
+      replyTo: q ? { id: q.id, by: q.userId ? (people.get(q.userId) ?? null) : null, text: snippet(q) } : null,
+    };
     if (r.kind === "poll") {
       const days = r.closesAt ? Math.ceil((r.closesAt.getTime() - Date.now()) / 86400000) : null;
       return {
         ...base,
-        by,
+        ...social,
         question: r.question ?? "",
         options: (r.options ?? []).map((label, i) => ({ label, votes: votes.find((v) => v.postId === r.id && v.option === i)?.n ?? 0 })),
         myVote: myVotes.find((v) => v.postId === r.id)?.option ?? null,
@@ -282,8 +307,21 @@ async function postViews(rows: PostRow[], viewer?: string) {
         closed: !!r.closesAt && r.closesAt < new Date(),
       };
     }
-    return { ...base, by, text: r.text, image: mediaUrl(r.image), mine: !!viewer && r.userId === viewer };
+    return { ...base, ...social, text: r.text, image: mediaUrl(r.image) };
   });
+}
+
+/** Members (and the host) can take part; on a free house anyone can read. */
+async function canReadHouse(house: HouseRow, userId?: string) {
+  if (house.access === "free" || userId === house.hostId) return true;
+  const m = await membership(house.id, userId);
+  return m?.status === "member";
+}
+
+async function postIn(house: HouseRow, postId: string) {
+  const [post] = await db.select().from(housePosts).where(and(eq(housePosts.id, postId), eq(housePosts.houseId, house.id)));
+  if (!post) throw notFound("message");
+  return post;
 }
 
 export function houseRoutes() {
@@ -482,7 +520,10 @@ export function houseRoutes() {
     const m = await membership(house.id, req.userId);
     const canRead = house.access === "free" || m?.status === "member" || req.userId === house.hostId;
     if (!canRead) return void res.json({ posts: [], locked: true });
-    const rows = await db.select().from(housePosts).where(eq(housePosts.houseId, house.id)).orderBy(desc(housePosts.createdAt)).limit(100);
+    const blocked = await hiddenSet(req.userId);
+    const rows = (await db.select().from(housePosts).where(eq(housePosts.houseId, house.id)).orderBy(desc(housePosts.createdAt)).limit(100)).filter(
+      (p) => !p.userId || !blocked.has(p.userId),
+    );
     // Where you'd read up to before opening it: the app draws a "New messages" line there.
     const readUpTo = m?.status === "member" ? m.lastReadAt.toISOString() : null;
     if (m?.status === "member") {
@@ -519,6 +560,7 @@ export function houseRoutes() {
     const house = await houseOr404(req.params.id);
     const m = await membership(house.id, me);
     if (m?.status !== "member" && house.hostId !== me) throw new HttpError(403, "not_member", "Join the house to post");
+    const replyTo = z.string().uuid().nullish().parse(req.body?.replyTo);
     const body = z
       .discriminatedUnion("kind", [
         z.object({ kind: z.literal("text"), text: z.string().trim().min(1).max(1000) }),
@@ -531,7 +573,8 @@ export function houseRoutes() {
         }),
       ])
       .parse(req.body);
-    const values: typeof housePosts.$inferInsert = { houseId: house.id, userId: me, kind: body.kind };
+    const answering = replyTo ? await postIn(house, replyTo) : null;
+    const values: typeof housePosts.$inferInsert = { houseId: house.id, userId: me, kind: body.kind, replyTo: answering?.id ?? null };
     if (body.kind === "text") values.text = body.text;
     if (body.kind === "photo") {
       values.image = await claimUpload(me, body.image, ["chat", "house"]);
@@ -549,7 +592,89 @@ export function houseRoutes() {
     await db.update(houseMembers).set({ lastReadAt: sql`now()` }).where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.userId, me)));
     res.status(201).json(view);
     const author = (view as { by?: { name?: string } | null }).by?.name ?? "Someone";
-    void tellMembers(house, post!, author);
+    // Whoever was replied to hears about it straight away, so the house's own push skips them.
+    const repliedTo = answering?.userId && answering.userId !== me ? answering.userId : null;
+    if (repliedTo) {
+      void notify(
+        { userId: repliedTo, actorId: me, kind: "house", text: `replied to you in ${house.name}: ${snippet(post!)}`, target: { house: house.slug } },
+        { title: `🏠 ${house.name}`, body: `${author} replied: ${snippet(post!)}`, category: "houses", target: { house: house.slug }, group: `house-${house.slug}` },
+      ).catch(() => {});
+    }
+    void tellMembers(house, post!, author, repliedTo ? [repliedTo] : []);
+  });
+
+  /** Like or unlike a message. Its author hears about a new like in their bell. */
+  router.post("/:id/posts/:postId/like", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const house = await houseOr404(req.params.id);
+    const m = await membership(house.id, me);
+    if (m?.status !== "member" && house.hostId !== me) throw new HttpError(403, "not_member", "Join the house to like messages");
+    const post = await postIn(house, String(req.params.postId));
+    if (post.kind === "system") throw new HttpError(400, "system", "You can't like a house notice");
+    const { liked } = z.object({ liked: z.boolean() }).parse(req.body);
+    let added = false;
+    if (liked) added = (await db.insert(housePostLikes).values({ postId: post.id, userId: me }).onConflictDoNothing().returning()).length > 0;
+    else await db.delete(housePostLikes).where(and(eq(housePostLikes.postId, post.id), eq(housePostLikes.userId, me)));
+    const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(housePostLikes).where(eq(housePostLikes.postId, post.id));
+    const likes = row?.n ?? 0;
+    publish(rooms.house(house.id), "house:like", { houseId: house.slug, postId: post.id, likes });
+    if (added && post.userId && post.userId !== me) {
+      await notify({ userId: post.userId, actorId: me, kind: "house", text: `liked your message in ${house.name}: ${snippet(post)}`, target: { house: house.slug } }, false);
+    }
+    res.json({ likes, liked });
+  });
+
+  /** Who liked a message, newest first. */
+  router.get("/:id/posts/:postId/likes", async (req, res) => {
+    const house = await houseOr404(req.params.id);
+    if (!(await canReadHouse(house, req.userId))) throw new HttpError(403, "not_member", "Join the house to see this");
+    const post = await postIn(house, String(req.params.postId));
+    const rows = await db.select({ id: housePostLikes.userId }).from(housePostLikes).where(eq(housePostLikes.postId, post.id)).orderBy(desc(housePostLikes.createdAt)).limit(200);
+    const blocked = await hiddenSet(req.userId);
+    const people = await peopleByIds(rows.map((r) => r.id));
+    res.json({ people: rows.filter((r) => people.has(r.id) && !blocked.has(r.id)).map((r) => people.get(r.id)) });
+  });
+
+  /** Delete a message: your own, or any as the host. */
+  router.delete("/:id/posts/:postId", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const house = await houseOr404(req.params.id);
+    const post = await postIn(house, String(req.params.postId));
+    if (post.userId !== me && house.hostId !== me) throw new HttpError(403, "not_yours", "You can only delete your own messages");
+    await db.delete(housePosts).where(eq(housePosts.id, post.id));
+    publish(rooms.house(house.id), "house:delete", { houseId: house.slug, postId: post.id });
+    res.json({ ok: true });
+  });
+
+  /** The people in a house: the host first, then who's online, then everyone by when they joined. */
+  router.get("/:id/members", async (req, res) => {
+    const house = await houseOr404(req.params.id);
+    if (!(await canReadHouse(house, req.userId))) throw new HttpError(403, "not_member", "Join the house to see who's in it");
+    const rows = await db
+      .select({ id: houseMembers.userId, joinedAt: houseMembers.createdAt })
+      .from(houseMembers)
+      .where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.status, "member"), activeMember))
+      .orderBy(houseMembers.createdAt)
+      .limit(500);
+    if (!rows.some((r) => r.id === house.hostId)) rows.unshift({ id: house.hostId, joinedAt: house.createdAt });
+    const blocked = await hiddenSet(req.userId);
+    const people = await peopleByIds(rows.map((r) => r.id));
+    const following = await followingSet(req.userId, rows.map((r) => r.id));
+    const list = rows
+      .filter((r) => people.has(r.id) && !blocked.has(r.id))
+      .map((r) => ({ person: people.get(r.id)!, host: r.id === house.hostId, isFollowing: following.has(r.id), joinedAt: r.joinedAt.toISOString() }))
+      .sort((a, b) => Number(b.host) - Number(a.host) || Number(!!b.person.online) - Number(!!a.person.online));
+    res.json({ members: list, total: house.baseMembers + list.length });
+  });
+
+  /** The host takes someone out of the house. */
+  router.delete("/:id/members/:userId", requireAuth, async (req, res) => {
+    const house = await houseOr404(req.params.id);
+    if (house.hostId !== currentUserId(req)) throw new HttpError(403, "not_host", "Only the host can remove people");
+    if (req.params.userId === house.hostId) throw new HttpError(400, "host", "The host can't be removed");
+    await db.delete(houseMembers).where(and(eq(houseMembers.houseId, house.id), eq(houseMembers.userId, String(req.params.userId))));
+    publish(rooms.user(String(req.params.userId)), "house:unread", { houseId: house.slug });
+    res.json({ ok: true });
   });
 
   router.post("/:id/posts/:postId/vote", requireAuth, async (req, res) => {
