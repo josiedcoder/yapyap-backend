@@ -68,7 +68,8 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
         .select({ houseId: housePosts.houseId, n: sql<number>`count(*)::int` })
         .from(housePosts)
         .innerJoin(houseMembers, and(eq(houseMembers.houseId, housePosts.houseId), eq(houseMembers.userId, viewer)))
-        .where(and(inArray(housePosts.houseId, ids), gt(housePosts.createdAt, houseMembers.lastReadAt), sql`${housePosts.userId} is distinct from ${viewer}`))
+        // House notices (the welcome, who joined) aren't messages anyone needs to read.
+        .where(and(inArray(housePosts.houseId, ids), gt(housePosts.createdAt, houseMembers.lastReadAt), sql`${housePosts.userId} is distinct from ${viewer}`, ne(housePosts.kind, "system")))
         .groupBy(housePosts.houseId)
     : [];
   // The last two messages of each house you're in, read or not, shown on its card in Houses.
@@ -124,6 +125,8 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
         memberCount: r.baseMembers + (c?.n ?? 0),
         faces: (c?.faces ?? []).map((id) => people.get(id)).filter(Boolean),
         host: people.get(r.hostId)!,
+        /** When the host made it: the date on its welcome message until people start talking. */
+        createdAt: r.createdAt.toISOString(),
         online: c?.online ?? 0,
         joined,
         requested: m?.status === "requested",
@@ -170,6 +173,7 @@ export async function unreadHouseMessages(userId: string) {
         activeMember,
         gt(housePosts.createdAt, houseMembers.lastReadAt),
         sql`${housePosts.userId} is distinct from ${userId}`,
+        ne(housePosts.kind, "system"),
       ),
     );
   return row?.n ?? 0;
