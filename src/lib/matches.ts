@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, inArray, lt, ne, notInArray, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { gameMatches, gamePlayers, gameResults } from "../db/schema.js";
+import { gameMatches, gamePlayers, gameResults, users } from "../db/schema.js";
 import { applyLudo, createLudo, ludoBot, type Color, type LudoAction, type LudoState } from "../games/ludo.js";
 import { newSeed, randomFrom } from "../games/rng.js";
 import { botMove, deal, goMarket, play, type Shape, type WhotState } from "../games/whot.js";
@@ -176,6 +176,14 @@ export async function matchView(m: Match, viewer: string) {
   };
 }
 
+/** Seats nobody has to think about: the computer, and sample players in the sample lives' games. */
+async function quickSeat(tx: Tx, m: Match, id: string) {
+  if (isCpu(id)) return true;
+  if (!m.liveId || !id) return false;
+  const [u] = await tx.select({ demo: users.demo }).from(users).where(eq(users.id, id));
+  return !!u?.demo;
+}
+
 function winnerSeat(m: Match) {
   const w = (m.state as State | null)?.winner;
   return m.status === "done" && w !== undefined ? w : null;
@@ -231,8 +239,8 @@ async function save(tx: Tx, m: Match, state: State) {
   const winner = s.winner !== undefined ? (seats[s.winner] ?? null) : null;
   const winnerId = winner && !isCpu(winner) ? winner : null;
   const done = s.winner !== undefined;
-  // The computer's turns come round quickly, but not so fast nobody watching can follow.
-  const next = done ? null : new Date(Date.now() + (isCpu(seats[s.turn] ?? "") ? CPU_MS : TURN_SECONDS * 1000));
+  // The computer's (and sample players') turns come round quickly, but not so fast nobody watching can follow.
+  const next = done ? null : new Date(Date.now() + ((await quickSeat(tx, m, seats[s.turn] ?? "")) ? CPU_MS : TURN_SECONDS * 1000));
   const [row] = await tx
     .update(gameMatches)
     .set({
