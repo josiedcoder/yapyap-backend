@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { freeChatsUsed } from "./chats.js";
@@ -6,6 +6,7 @@ import { boostOf } from "./premium.js";
 import { follows, users } from "../db/schema.js";
 import { mediaUrl } from "../storage.js";
 import { HttpError } from "./errors.js";
+import { handleSchema } from "./params.js";
 import { isVideoKey } from "./uploads.js";
 import { followerCount, toPerson } from "./views.js";
 
@@ -25,6 +26,7 @@ export async function meView(userId: string) {
     ...toPerson(u, row.followers),
     // Your own town, even while you're hidden from others.
     town: u.town,
+    region: u.region,
     discoverable: u.discoverable,
     gender: u.gender,
     // Keys too, so the app can keep, drop or reorder photos it didn't just upload.
@@ -64,4 +66,28 @@ export async function freeHandle(name: string) {
     if (!taken) return candidate;
   }
   return `${padded}${Date.now().toString(36)}`;
+}
+
+/** Free usernames made from a first and last name: nkechi.obi, nkechiobi, obi.nkechi, nkechi.o, nkechi24… */
+export async function handleIdeas(name: string, userId: string, count = 4) {
+  const words = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean);
+  const first = (words[0] ?? "").slice(0, 14);
+  const last = (words.length > 1 ? words[words.length - 1]! : "").slice(0, 14);
+  const num = (lo: number, hi: number) => String(lo + Math.floor(Math.random() * (hi - lo)));
+  const ideas = [
+    ...(first && last ? [`${first}.${last}`, `${first}${last}`, `${first}_${last}`, `${last}.${first}`, `${first}.${last[0]}`, `${first}.${last}${num(10, 100)}`] : []),
+    ...(first ? [first, `${first}.live`, `its.${first}`, `${first}${num(10, 100)}`, `${first}_${num(100, 1000)}`, `${first}.${num(100, 1000)}`] : []),
+    `yapper${num(1000, 10000)}`,
+  ];
+  const valid = [...new Set(ideas)].filter((h) => handleSchema.safeParse(h).success);
+  const taken = valid.length ? await db.select({ id: users.id, handle: users.handle }).from(users).where(inArray(users.handle, valid)) : [];
+  const busy = new Set(taken.filter((t) => t.id !== userId).map((t) => t.handle));
+  return valid.filter((h) => !busy.has(h)).slice(0, count);
 }

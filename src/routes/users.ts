@@ -5,10 +5,11 @@ import { db } from "../db/client.js";
 import { blocks, events, follows, houseMembers, houses, lives, profileVisits, pushTokens, reports, stories, users } from "../db/schema.js";
 import { eventViews } from "./events.js";
 import { houseViews, listable } from "./houses.js";
+import { jobOf } from "../lib/jobs.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { compact } from "../lib/format.js";
 import { claimUpload, isVideoKey } from "../lib/uploads.js";
-import { meView } from "../lib/me.js";
+import { handleIdeas, meView } from "../lib/me.js";
 import { isPremium } from "../lib/chats.js";
 import { grantMonthlyCoins, startBoost } from "../lib/premium.js";
 import { recheckPhoto, verifySelfies } from "../lib/verify.js";
@@ -67,6 +68,25 @@ export function meRoutes() {
     res.json(await meView(me));
   });
 
+  /** Sign-up's username step: is this one free? (Yours counts as free.) */
+  router.get("/handle-check", async (req, res) => {
+    const parsed = handleSchema.safeParse(String(req.query.handle ?? "").trim().toLowerCase().replace(/^@/, ""));
+    if (!parsed.success) return void res.json({ available: false, reason: parsed.error.issues[0]?.message ?? "Not a valid username" });
+    const [taken] = await db.select({ id: users.id }).from(users).where(eq(users.handle, parsed.data));
+    res.json({ available: !taken || taken.id === currentUserId(req), reason: taken && taken.id !== currentUserId(req) ? "That username is taken" : null });
+  });
+
+  /** Sign-up's username step: free usernames from your name (or ?name= while you type one). */
+  router.get("/handle-suggest", async (req, res) => {
+    const me = currentUserId(req);
+    let name = String(req.query.name ?? "").slice(0, 60).trim();
+    if (!name) {
+      const [row] = await db.select({ name: users.name }).from(users).where(eq(users.id, me));
+      name = row?.name ?? "";
+    }
+    res.json({ suggestions: await handleIdeas(name, me) });
+  });
+
   /** Premium's weekly Discover boost. */
   router.post("/boost", async (req, res) => {
     res.json({ boost: await startBoost(currentUserId(req)) });
@@ -94,6 +114,7 @@ export function meRoutes() {
         city: z.string().trim().max(60).nullish(),
         country: countryCode.nullish(),
         town: z.string().trim().max(60).nullish(),
+        region: z.string().trim().max(60).nullish(),
         discoverable: z.boolean().optional(),
         gender: z.enum(["woman", "man"]).optional(),
         nationality: z.string().trim().max(60).nullish(),
@@ -111,7 +132,13 @@ export function meRoutes() {
       const [taken] = await db.select({ id: users.id }).from(users).where(eq(users.handle, body.handle));
       if (taken && taken.id !== me) throw new HttpError(409, "handle_taken", "That username is taken");
     }
-    const [before] = await db.select({ photo: users.photo, avatar: users.avatar, verifiedAt: users.verifiedAt }).from(users).where(eq(users.id, me));
+    const [before] = await db.select({ photo: users.photo, avatar: users.avatar, verifiedAt: users.verifiedAt, job: users.job }).from(users).where(eq(users.id, me));
+    // Jobs are picked from a list, so profiles can't carry ads or links. Older free-text jobs stay until changed.
+    if (body.job && body.job !== before?.job) {
+      const listed = jobOf(body.job);
+      if (!listed) throw new HttpError(400, "job_unknown", "Pick a job from the list");
+      body.job = listed;
+    }
     const avatar = body.avatar ? await claimUpload(me, body.avatar, ["avatar"]) : body.avatar;
     let photo = body.photo ? await claimUpload(me, body.photo, ["photo", "avatar"]) : body.photo;
     let photos: string[] | undefined;
@@ -127,6 +154,11 @@ export function meRoutes() {
       // An app that only knows the single cover photo: put it first in the gallery.
       const [current] = await db.select({ photos: users.photos }).from(users).where(eq(users.id, me));
       photos = [photo, ...(current?.photos ?? []).slice(1)].slice(0, MAX_PHOTOS);
+    }
+    // Everyone has at least one photo: sign-up can't finish without one.
+    if (body.profileDone) {
+      const hasPhoto = (avatar !== undefined ? avatar : before?.avatar) || (photo !== undefined ? photo : before?.photo) || photos?.length;
+      if (!hasPhoto) throw new HttpError(400, "photo_required", "Add a photo of yourself first");
     }
     await db
       .update(users)

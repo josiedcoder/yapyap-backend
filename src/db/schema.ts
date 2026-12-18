@@ -39,6 +39,8 @@ export const users = pgTable(
     city: text("city"),
     /** Where they live, as a two-letter code (NG, GH…). Not the same as nationality. */
     country: text("country"),
+    /** Their state, province or region (Lagos, Gauteng, California), confirmed in sign-up. */
+    region: text("region"),
     /** The part of the city they're in, e.g. Wuse. Only the name is kept, never coordinates. */
     town: text("town"),
     /** Shown to others on Discover. New accounts choose while setting up; off until then. */

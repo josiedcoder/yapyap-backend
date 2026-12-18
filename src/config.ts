@@ -56,6 +56,10 @@ const schema = z.object({
   /** Sign in with Google: the OAuth client ids whose ID tokens are accepted. */
   GOOGLE_CLIENT_IDS: list,
 
+  /** Emails (password reset codes) go through Resend; off until the key is set. */
+  RESEND_API_KEY: z.string().default(""),
+  EMAIL_FROM: z.string().default("YapLive <no-reply@fanzyapp.com>"),
+
   /**
    * Test builds: "on" lets anyone add coins for free from the wallet, until in-app
    * purchase is connected. Stars earned from free coins are not real money.

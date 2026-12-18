@@ -53,8 +53,13 @@ function sessionKey(refreshToken: string) {
   return key("session", createHash("sha256").update(refreshToken).digest("base64url"));
 }
 
+/** Each person's sessions, so a password reset can sign every phone out. */
+const sessionsOf = (userId: string) => key("sessions", userId);
+
 async function createSession(userId: string) {
   const refreshToken = randomBytes(32).toString("base64url");
+  await redis.sAdd(sessionsOf(userId), sessionKey(refreshToken));
+  await redis.expire(sessionsOf(userId), refreshTtlSeconds);
   await redis.set(sessionKey(refreshToken), userId, {
     expiration: { type: "EX", value: refreshTtlSeconds },
   });
@@ -84,9 +89,19 @@ export async function rotateTokens(refreshToken: string): Promise<Tokens & { use
   if (!userId) {
     throw new HttpError(401, "invalid_refresh_token", "Refresh token is invalid or expired");
   }
+  await redis.sRem(sessionsOf(userId), sessionKeyName);
   return { userId, ...(await issueTokens(userId)) };
 }
 
 export async function revokeRefreshToken(refreshToken: string) {
-  await redis.del(sessionKey(refreshToken));
+  const name = sessionKey(refreshToken);
+  const userId = await redis.getDel(name);
+  if (userId) await redis.sRem(sessionsOf(userId), name);
+}
+
+/** Signs the person out everywhere (sessions made before this list existed aren't in it). */
+export async function revokeAllSessions(userId: string) {
+  const keys = await redis.sMembers(sessionsOf(userId));
+  if (keys.length) await redis.del(keys);
+  await redis.del(sessionsOf(userId));
 }
