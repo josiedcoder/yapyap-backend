@@ -1,3 +1,4 @@
+import { placeCount } from "./lib/places.js";
 import cors from "cors";
 import { sql } from "drizzle-orm";
 import express, { Router } from "express";
@@ -75,6 +76,7 @@ export function createApp() {
       status: ok ? "ok" : "degraded",
       postgres: postgres.status === "fulfilled" ? "ok" : "down",
       redis: cache.status === "fulfilled" ? "ok" : "down",
+      places: placeCount(),
     });
   });
 

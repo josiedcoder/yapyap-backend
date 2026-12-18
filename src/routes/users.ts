@@ -7,6 +7,7 @@ import { eventViews } from "./events.js";
 import { houseViews, listable } from "./houses.js";
 import { cleanInterests } from "../lib/interests.js";
 import { jobOf } from "../lib/jobs.js";
+import { findPlace, placeById, placeNear, searchPlaces } from "../lib/places.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { compact } from "../lib/format.js";
 import { claimUpload, isVideoKey } from "../lib/uploads.js";
@@ -116,6 +117,8 @@ export function meRoutes() {
         country: countryCode.nullish(),
         town: z.string().trim().max(60).nullish(),
         region: z.string().trim().max(60).nullish(),
+        /** A place picked from the list (GET /me/places): sets city, region and country. */
+        placeId: z.number().int().positive().optional(),
         interests: z.array(z.string().max(40)).max(30).transform(cleanInterests).optional(),
         discoverable: z.boolean().optional(),
         gender: z.enum(["woman", "man"]).optional(),
@@ -134,7 +137,27 @@ export function meRoutes() {
       const [taken] = await db.select({ id: users.id }).from(users).where(eq(users.handle, body.handle));
       if (taken && taken.id !== me) throw new HttpError(409, "handle_taken", "That username is taken");
     }
-    const [before] = await db.select({ photo: users.photo, avatar: users.avatar, verifiedAt: users.verifiedAt, job: users.job }).from(users).where(eq(users.id, me));
+    const [before] = await db
+      .select({ photo: users.photo, avatar: users.avatar, verifiedAt: users.verifiedAt, job: users.job, city: users.city, town: users.town, country: users.country })
+      .from(users)
+      .where(eq(users.id, me));
+    // Places come from the list (or the phone's position, POST /me/location), never typed in.
+    // Older apps still send typed names: those must be listed places too.
+    const { placeId, city, town, region: _region, country, ...fields } = body;
+    let where: { city: string | null; town: string | null; region: string | null; country: string | null } | undefined;
+    if (placeId) {
+      const picked = placeById(placeId);
+      if (!picked) throw new HttpError(400, "place_unknown", "Pick your city from the list");
+      where = { city: picked.name, town: null, region: picked.region || null, country: picked.country };
+    } else if ((city !== undefined && city !== before?.city) || (town !== undefined && town !== before?.town) || (country !== undefined && country !== before?.country)) {
+      const inCountry = country !== undefined ? country : (before?.country ?? null);
+      const cityName = city !== undefined ? city : (before?.city ?? null);
+      const listed = cityName ? findPlace(inCountry, cityName) : null;
+      if (cityName && !listed) throw new HttpError(400, "place_unknown", "Pick your city from the list");
+      const townName = town !== undefined ? town : (before?.town ?? null);
+      const listedTown = townName ? findPlace(inCountry, townName) : null;
+      where = { city: listed?.name ?? null, town: listedTown && listedTown.id !== listed?.id ? listedTown.name : null, region: listed?.region || null, country: inCountry };
+    }
     // Jobs are picked from a list, so profiles can't carry ads or links. Older free-text jobs stay until changed.
     if (body.job && body.job !== before?.job) {
       const listed = jobOf(body.job);
@@ -165,7 +188,8 @@ export function meRoutes() {
     await db
       .update(users)
       .set({
-        ...body,
+        ...fields,
+        ...where,
         ...(avatar !== undefined && { avatar }),
         ...(photo !== undefined && { photo }),
         ...(photos && { photos }),
@@ -176,6 +200,29 @@ export function meRoutes() {
       if (photo !== undefined) await recheckPhoto(me, before.photo, photo);
       if (avatar !== undefined) await recheckPhoto(me, before.avatar, avatar);
     }
+    res.json(await meView(me));
+  });
+
+  /** Listed cities and towns in a country, for the place picker: biggest first. */
+  router.get("/places", async (req, res) => {
+    const country = countryCode.parse(String(req.query.country ?? "").toUpperCase());
+    const q = String(req.query.q ?? "").slice(0, 60);
+    res.json({ places: searchPlaces(country, q, 25).map((p) => ({ id: p.id, name: p.name, region: p.region || null, country: p.country })) });
+  });
+
+  /**
+   * Where the phone is, as listed names: set at sign-up and refreshed each time the app opens.
+   * The position only picks the nearest place; it isn't kept.
+   */
+  router.post("/location", async (req, res) => {
+    const me = currentUserId(req);
+    const { lat, lon } = z.object({ lat: z.number().min(-90).max(90), lon: z.number().min(-180).max(180) }).parse(req.body);
+    const found = placeNear(lat, lon);
+    if (!found) throw new HttpError(404, "place_unknown", "Couldn’t find a town near you. Pick it from the list.");
+    await db
+      .update(users)
+      .set({ city: found.city.name, town: found.town?.name ?? null, region: found.city.region || null, country: found.city.country })
+      .where(eq(users.id, me));
     res.json(await meView(me));
   });
 
