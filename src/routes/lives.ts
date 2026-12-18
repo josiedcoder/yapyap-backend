@@ -24,6 +24,7 @@ import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { mediaUrl } from "../storage.js";
 import { isLeader } from "../lib/leader.js";
 import { key, redis } from "../redis.js";
+import { memo } from "../lib/memo.js";
 
 // A live is a LiveKit room from the calls service, named by the live's id. The host and
 // guests on stage publish camera and mic; viewers (guests too) join hidden and only watch.
@@ -65,19 +66,23 @@ export type LiveView = {
 export async function liveViews(rows: LiveRow[], viewerId?: string): Promise<LiveView[]> {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
-  const stage = await db
-    .select({ liveId: liveStage.liveId, userId: liveStage.userId })
-    .from(liveStage)
-    .where(and(inArray(liveStage.liveId, ids), eq(liveStage.status, "on")))
-    .orderBy(liveStage.createdAt);
   const houseIds = rows.map((r) => r.houseId).filter((x): x is string => !!x);
-  const houseRows = houseIds.length
-    ? await db.select({ id: houses.id, slug: houses.slug, name: houses.name }).from(houses).where(inArray(houses.id, houseIds))
-    : [];
-  const people = await peopleByIds([...rows.map((r) => r.hostId), ...stage.map((s) => s.userId)]);
-  const following = await followingSet(viewerId, rows.map((r) => r.hostId));
-  const inPk = await livesInPk(ids);
-  const games = await gamesIn(ids);
+  // Independent lookups go out together: each is a trip to the database.
+  const [stage, houseRows, following, inPk, games, hosts] = await Promise.all([
+    db
+      .select({ liveId: liveStage.liveId, userId: liveStage.userId })
+      .from(liveStage)
+      .where(and(inArray(liveStage.liveId, ids), eq(liveStage.status, "on")))
+      .orderBy(liveStage.createdAt),
+    houseIds.length ? db.select({ id: houses.id, slug: houses.slug, name: houses.name }).from(houses).where(inArray(houses.id, houseIds)) : Promise.resolve([]),
+    followingSet(viewerId, rows.map((r) => r.hostId)),
+    livesInPk(ids),
+    gamesIn(ids),
+    peopleByIds(rows.map((r) => r.hostId)),
+  ]);
+  // Guests on stage who aren't hosts here: one more lookup, only when there are any.
+  const missing = stage.map((s) => s.userId).filter((u) => !hosts.has(u));
+  const people = missing.length ? new Map([...hosts, ...(await peopleByIds(missing))]) : hosts;
   return rows
     .filter((r) => people.has(r.hostId))
     .map((r) => {
@@ -278,7 +283,10 @@ export function liveRoutes() {
     }
     // Lives from the countries the viewer picked (their own by default) come first, then everyone else's.
     const picked = typeof req.query.countries === "string" ? req.query.countries.toUpperCase().split(",").filter((c) => /^[A-Z]{2}$/.test(c)).slice(0, 12) : null;
-    const [me] = !picked && viewer ? await db.select({ country: users.country }).from(users).where(eq(users.id, viewer)) : [];
+    const [[me], hidden] = await Promise.all([
+      !picked && viewer ? db.select({ country: users.country }).from(users).where(eq(users.id, viewer)) : Promise.resolve([]),
+      hiddenSet(viewer),
+    ]);
     const first = picked ?? (me?.country ? [me.country] : []);
     // No countries to put first (guests, people without a country): skip that sort, since a
     // bare "order by 0" is a column position to Postgres and fails.
@@ -286,48 +294,51 @@ export function liveRoutes() {
       ? [sql`case when (select u.country from users u where u.id = ${lives.hostId}) in (${sql.join(first.map((c) => sql`${c}`), sql`, `)}) then 0 else 1 end`]
       : [];
     const rows = await db.select().from(lives).where(where).orderBy(...local, desc(lives.viewers), desc(lives.startedAt)).limit(60);
-    const hidden = await hiddenSet(viewer);
     res.json({ lives: (await liveViews(rows, viewer)).filter((l) => !hidden.has(l.host.id)) });
   });
 
   /** Where people are live right now: countries by how many lives, for the Home country picker. */
   router.get("/countries", async (_req, res) => {
-    const rows = await db
+    const rows = await memo("live-countries", 20_000, () => db
       .select({ code: users.country, lives: sql<number>`count(*)::int` })
       .from(lives)
       .innerJoin(users, eq(users.id, lives.hostId))
       .where(and(eq(lives.status, "live"), sql`${users.country} is not null`))
       .groupBy(users.country)
       .orderBy(desc(sql`count(*)`))
-      .limit(20);
+      .limit(20));
     res.json({ countries: rows });
   });
 
   router.get("/:id", async (req, res) => {
     const live = await liveOr404(req.params.id);
     const viewer = req.userId;
-    const [view] = await liveViews([live], viewer);
+    // Everything for the room at once: each lookup is a trip to the database.
+    const [[view], recent, stage, [mine], gifters, game, summary] = await Promise.all([
+      liveViews([live], viewer),
+      db
+        .select()
+        .from(liveMessages)
+        .where(eq(liveMessages.liveId, live.id))
+        .orderBy(desc(liveMessages.createdAt))
+        .limit(40),
+      stageOf(live.id),
+      viewer ? db.select().from(liveStage).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, viewer))) : Promise.resolve([]),
+      topGifters(live.id),
+      gameIn(live.id),
+      live.status === "ended" ? summaryOf(live) : Promise.resolve(null),
+    ]);
     if (!view) throw notFound("live");
-    const recent = await db
-      .select()
-      .from(liveMessages)
-      .where(eq(liveMessages.liveId, live.id))
-      .orderBy(desc(liveMessages.createdAt))
-      .limit(40);
     const authors = await peopleByIds(recent.map((m) => m.userId ?? ""));
-    const stage = await stageOf(live.id);
-    const [mine] = viewer
-      ? await db.select().from(liveStage).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, viewer)))
-      : [];
     res.json({
       live: view,
       isHost: viewer === live.hostId,
-      topGifters: await topGifters(live.id),
+      topGifters: gifters,
       messages: recent.reverse().map((m) => ({ id: m.id, kind: m.kind, text: m.text, user: m.userId ? authors.get(m.userId) ?? null : null })),
       stage: { on: stage.on, requests: viewer === live.hostId ? stage.requests : [], invited: viewer === live.hostId ? stage.invited : [] },
       myStage: mine?.status ?? null,
-      game: await gameIn(live.id),
-      summary: live.status === "ended" ? await summaryOf(live) : null,
+      game,
+      summary,
     });
   });
 

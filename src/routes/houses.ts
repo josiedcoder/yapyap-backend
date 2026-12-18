@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNotNull, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
@@ -45,34 +45,39 @@ async function membership(houseId: string, userId?: string) {
 export async function houseViews(rows: HouseRow[], viewer?: string) {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
-  const counts = await db
-    .select({
-      houseId: houseMembers.houseId,
-      n: sql<number>`count(*)::int`,
-      online: sql<number>`count(*) filter (where u.demo or u.online_until > now())::int`,
-      faces: sql<string[]>`(array_agg(${houseMembers.userId} order by ${houseMembers.createdAt}))[1:4]`,
-    })
-    .from(houseMembers)
-    .innerJoin(sql`users u`, sql`u.id = ${houseMembers.userId}`)
-    .where(and(inArray(houseMembers.houseId, ids), eq(houseMembers.status, "member"), activeMember))
-    .groupBy(houseMembers.houseId);
-  const mine = viewer
-    ? await db.select().from(houseMembers).where(and(eq(houseMembers.userId, viewer), inArray(houseMembers.houseId, ids)))
-    : [];
-  const last = await db
-    .selectDistinctOn([housePosts.houseId], { houseId: housePosts.houseId, post: housePosts })
-    .from(housePosts)
-    .where(inArray(housePosts.houseId, ids))
-    .orderBy(housePosts.houseId, desc(housePosts.createdAt));
-  const unread = viewer
-    ? await db
-        .select({ houseId: housePosts.houseId, n: sql<number>`count(*)::int` })
-        .from(housePosts)
-        .innerJoin(houseMembers, and(eq(houseMembers.houseId, housePosts.houseId), eq(houseMembers.userId, viewer)))
-        // House notices (the welcome, who joined) aren't messages anyone needs to read.
-        .where(and(inArray(housePosts.houseId, ids), gt(housePosts.createdAt, houseMembers.lastReadAt), sql`${housePosts.userId} is distinct from ${viewer}`, ne(housePosts.kind, "system")))
-        .groupBy(housePosts.houseId)
-    : [];
+  // Independent lookups go out together: each is a trip to the database.
+  const [counts, mine, last, unread, liveRows] = await Promise.all([
+    db
+      .select({
+        houseId: houseMembers.houseId,
+        n: sql<number>`count(*)::int`,
+        online: sql<number>`count(*) filter (where u.demo or u.online_until > now())::int`,
+        faces: sql<string[]>`(array_agg(${houseMembers.userId} order by ${houseMembers.createdAt}))[1:4]`,
+      })
+      .from(houseMembers)
+      .innerJoin(sql`users u`, sql`u.id = ${houseMembers.userId}`)
+      .where(and(inArray(houseMembers.houseId, ids), eq(houseMembers.status, "member"), activeMember))
+      .groupBy(houseMembers.houseId),
+    viewer ? db.select().from(houseMembers).where(and(eq(houseMembers.userId, viewer), inArray(houseMembers.houseId, ids))) : Promise.resolve([]),
+    db
+      .selectDistinctOn([housePosts.houseId], { houseId: housePosts.houseId, post: housePosts })
+      .from(housePosts)
+      .where(inArray(housePosts.houseId, ids))
+      .orderBy(housePosts.houseId, desc(housePosts.createdAt)),
+    viewer
+      ? db
+          .select({ houseId: housePosts.houseId, n: sql<number>`count(*)::int` })
+          .from(housePosts)
+          .innerJoin(houseMembers, and(eq(houseMembers.houseId, housePosts.houseId), eq(houseMembers.userId, viewer)))
+          // House notices (the welcome, who joined) aren't messages anyone needs to read.
+          .where(and(inArray(housePosts.houseId, ids), gt(housePosts.createdAt, houseMembers.lastReadAt), sql`${housePosts.userId} is distinct from ${viewer}`, ne(housePosts.kind, "system")))
+          .groupBy(housePosts.houseId)
+      : Promise.resolve([]),
+    db
+      .select({ id: lives.id, houseId: lives.houseId })
+      .from(lives)
+      .where(and(inArray(lives.houseId, ids), eq(lives.status, "live"))),
+  ]);
   // The last two messages of each house you're in, read or not, shown on its card in Houses.
   const memberIds = mine.filter((m) => m.status === "member").map((m) => m.houseId);
   const ranked = db
@@ -90,12 +95,13 @@ export async function houseViews(rows: HouseRow[], viewer?: string) {
     .innerJoin(houseMembers, and(eq(houseMembers.houseId, housePosts.houseId), eq(houseMembers.userId, viewer ?? "")))
     .where(and(inArray(housePosts.houseId, memberIds.length ? memberIds : [""]), isNotNull(housePosts.userId), ne(housePosts.kind, "system")))
     .as("ranked");
-  const previews = viewer && memberIds.length ? await db.select().from(ranked).where(sql`${ranked.rn} <= 2`) : [];
-  const liveRows = await db
-    .select({ id: lives.id, houseId: lives.houseId })
-    .from(lives)
-    .where(and(inArray(lives.houseId, ids), eq(lives.status, "live")));
-  const people = await peopleByIds([...rows.map((r) => r.hostId), ...counts.flatMap((c) => c.faces), ...last.map((l) => l.post.userId ?? ""), ...previews.map((p) => p.userId ?? "")]);
+  const [previews, known] = await Promise.all([
+    viewer && memberIds.length ? db.select().from(ranked).where(sql`${ranked.rn} <= 2`) : Promise.resolve([]),
+    peopleByIds([...rows.map((r) => r.hostId), ...counts.flatMap((c) => c.faces), ...last.map((l) => l.post.userId ?? "")]),
+  ]);
+  // Authors of the card previews not met above: one more lookup, only when there are any.
+  const missing = previews.map((p) => p.userId ?? "").filter((u) => u && !known.has(u));
+  const people = missing.length ? new Map([...known, ...(await peopleByIds(missing))]) : known;
   return rows
     .filter((r) => people.has(r.hostId))
     .map((r) => {
@@ -357,18 +363,24 @@ export function houseRoutes() {
    */
   router.get("/home", async (req, res) => {
     const viewer = req.userId;
-    const liveRows = await db
-      .select()
-      .from(lives)
-      .where(and(eq(lives.status, "live"), isNotNull(lives.houseId)))
-      .orderBy(desc(lives.viewers), desc(lives.startedAt))
-      .limit(60);
-    const liveHouseIds = [...new Set(liveRows.map((l) => l.houseId!))];
-    const liveHouses = liveHouseIds.length ? await db.select().from(houses).where(inArray(houses.id, liveHouseIds)) : [];
-    const views = (await houseViews(liveHouses, viewer)).filter(listable);
-    const blocked = await hiddenSet(viewer);
+    const liveInHouse = and(eq(lives.status, "live"), isNotNull(lives.houseId));
+    // First round, together: lives in houses, those houses, who you can't see, and popular
+    // houses (in case the live ones don't fill the page).
+    const [liveRows, liveHouses, blocked, popularRows] = await Promise.all([
+      db.select().from(lives).where(liveInHouse).orderBy(desc(lives.viewers), desc(lives.startedAt)).limit(60),
+      db.select().from(houses).where(inArray(houses.id, db.select({ id: sql<string>`${lives.houseId}` }).from(lives).where(liveInHouse))),
+      hiddenSet(viewer),
+      db.select().from(houses).orderBy(desc(houses.baseMembers)).limit(80),
+    ]);
+    const liveHouseIds = new Set(liveRows.map((l) => l.houseId!));
+    const others = popularRows.filter((h) => !liveHouseIds.has(h.id)).slice(0, 60);
+    const [views, liveList, popularViews] = await Promise.all([
+      houseViews(liveHouses.filter((h) => liveHouseIds.has(h.id)), viewer).then((v) => v.filter(listable)),
+      liveViews(liveRows, viewer),
+      liveHouseIds.size < HOME_HOUSES ? houseViews(others, viewer) : Promise.resolve([]),
+    ]);
     const seen = new Set<string>();
-    const live = (await liveViews(liveRows, viewer))
+    const live = liveList
       .filter((l) => !blocked.has(l.host.id))
       .flatMap((l) => {
         const house = views.find((h) => h.id === l.house?.id);
@@ -379,19 +391,12 @@ export function houseRoutes() {
       .sort((a, b) => Number(b.house.joined || b.house.isHost) - Number(a.house.joined || a.house.isHost) || b.live.viewerCount - a.live.viewerCount);
 
     const want = Math.max(0, HOME_HOUSES - live.length);
-    let popular: Awaited<ReturnType<typeof houseViews>> = [];
-    if (want) {
-      const rows = await db
-        .select()
-        .from(houses)
-        .where(liveHouseIds.length ? notInArray(houses.id, liveHouseIds) : undefined)
-        .orderBy(desc(houses.baseMembers))
-        .limit(60);
-      popular = (await houseViews(rows, viewer))
-        .filter((h) => !h.hidden && !h.joined && !h.isHost)
-        .sort((a, b) => b.memberCount - a.memberCount || b.online - a.online)
-        .slice(0, want);
-    }
+    // Rare: enough houses were live, but some can't be shown. Fill up after all.
+    const pool = want && !popularViews.length && others.length ? await houseViews(others, viewer) : popularViews;
+    const popular = pool
+      .filter((h) => !h.hidden && !h.joined && !h.isHost)
+      .sort((a, b) => b.memberCount - a.memberCount || b.online - a.online)
+      .slice(0, want);
     res.json({ live, popular });
   });
 

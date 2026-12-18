@@ -80,24 +80,28 @@ async function listFor(me: string, kind: "inbox" | "requests") {
   const rows = await db.select().from(conversations).where(where).orderBy(desc(conversations.lastAt)).limit(100);
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
-  const lasts = await db
-    .selectDistinctOn([messages.conversationId], { m: messages })
-    .from(messages)
-    .where(inArray(messages.conversationId, ids))
-    .orderBy(messages.conversationId, desc(messages.createdAt));
-  const unread = await db
-    .select({ id: messages.conversationId, n: sql<number>`count(*)::int` })
-    .from(messages)
-    .innerJoin(conversations, eq(conversations.id, messages.conversationId))
-    .where(
-      and(
-        inArray(messages.conversationId, ids),
-        sql`${messages.senderId} <> ${me}`,
-        sql`${messages.createdAt} > coalesce(case when ${conversations.aId} = ${me} then ${conversations.aReadAt} else ${conversations.bReadAt} end, 'epoch')`,
-      ),
-    )
-    .groupBy(messages.conversationId);
-  const [people, hidden] = await Promise.all([peopleByIds(rows.map((r) => other(r, me))), hideSet(me)]);
+  // The rest goes out together: each lookup is a trip to the database.
+  const [lasts, unread, people, hidden] = await Promise.all([
+    db
+      .selectDistinctOn([messages.conversationId], { m: messages })
+      .from(messages)
+      .where(inArray(messages.conversationId, ids))
+      .orderBy(messages.conversationId, desc(messages.createdAt)),
+    db
+      .select({ id: messages.conversationId, n: sql<number>`count(*)::int` })
+      .from(messages)
+      .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+      .where(
+        and(
+          inArray(messages.conversationId, ids),
+          sql`${messages.senderId} <> ${me}`,
+          sql`${messages.createdAt} > coalesce(case when ${conversations.aId} = ${me} then ${conversations.aReadAt} else ${conversations.bReadAt} end, 'epoch')`,
+        ),
+      )
+      .groupBy(messages.conversationId),
+    peopleByIds(rows.map((r) => other(r, me))),
+    hideSet(me),
+  ]);
   const list = rows
     .map((c) => {
       const last = lasts.find((l) => l.m.conversationId === c.id)?.m;

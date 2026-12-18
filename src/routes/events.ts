@@ -20,15 +20,18 @@ type EventRow = typeof events.$inferSelect;
 export async function eventViews(rows: EventRow[], viewer?: string) {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
-  const going = await db
-    .select({ eventId: tickets.eventId, n: sql<number>`count(*)::int`, faces: sql<string[]>`(array_agg(${tickets.userId} order by ${tickets.createdAt} desc))[1:3]` })
-    .from(tickets)
-    .where(inArray(tickets.eventId, ids))
-    .groupBy(tickets.eventId);
-  const mine = viewer
-    ? await db.select().from(tickets).where(and(eq(tickets.userId, viewer), inArray(tickets.eventId, ids)))
-    : [];
-  const people = await peopleByIds([...rows.map((r) => r.hostId), ...going.flatMap((g) => g.faces)]);
+  // Independent lookups go out together; faces of who's going come after, if not hosts.
+  const [going, mine, hosts] = await Promise.all([
+    db
+      .select({ eventId: tickets.eventId, n: sql<number>`count(*)::int`, faces: sql<string[]>`(array_agg(${tickets.userId} order by ${tickets.createdAt} desc))[1:3]` })
+      .from(tickets)
+      .where(inArray(tickets.eventId, ids))
+      .groupBy(tickets.eventId),
+    viewer ? db.select().from(tickets).where(and(eq(tickets.userId, viewer), inArray(tickets.eventId, ids))) : Promise.resolve([]),
+    peopleByIds(rows.map((r) => r.hostId)),
+  ]);
+  const missing = going.flatMap((g) => g.faces).filter((u) => !hosts.has(u));
+  const people = missing.length ? new Map([...hosts, ...(await peopleByIds(missing))]) : hosts;
   const weekAhead = Date.now() + 7 * 86400000;
   return rows
     .filter((r) => people.has(r.hostId))

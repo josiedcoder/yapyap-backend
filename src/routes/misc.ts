@@ -74,8 +74,8 @@ export function searchRoutes() {
     const q = String(req.query.q ?? "").trim().slice(0, 60);
     if (!q) return void res.json({ people: [], lives: [], events: [], houses: [] });
     const like = `%${q.replace(/^[@#]/, "").replace(/[%_]/g, "")}%`;
-    const hidden = await hiddenSet(req.userId);
-    const [userRows, liveRows, eventRows, houseRows] = await Promise.all([
+    const [hidden, userRows, liveRows, eventRows, houseRows] = await Promise.all([
+      hiddenSet(req.userId),
       db.select({ id: users.id }).from(users).where(or(ilike(users.name, like), ilike(users.handle, like), and(users.discoverable, or(ilike(users.job, like), ilike(users.city, like), ilike(users.town, like))))).limit(20),
       db
         .select()
@@ -85,12 +85,17 @@ export function searchRoutes() {
       db.select().from(events).where(and(sql`${events.startsAt} > now() - interval '3 hours'`, or(ilike(events.title, like), ilike(events.place, like)))).limit(20),
       db.select().from(houses).where(or(ilike(houses.name, like), ilike(houses.about, like), sql`array_to_string(${houses.tags}, ' ') ilike ${like}`)).limit(20),
     ]);
-    const people = await peopleByIds(userRows.map((u) => u.id));
+    const [people, liveList, eventList, houseList] = await Promise.all([
+      peopleByIds(userRows.map((u) => u.id)),
+      liveViews(liveRows, req.userId),
+      eventViews(eventRows, req.userId),
+      houseViews(houseRows, req.userId),
+    ]);
     res.json({
       people: [...people.values()].filter((p) => !hidden.has(p.id)),
-      lives: (await liveViews(liveRows, req.userId)).filter((l) => !hidden.has(l.host.id)),
-      events: await eventViews(eventRows, req.userId),
-      houses: (await houseViews(houseRows, req.userId)).filter(listable),
+      lives: liveList.filter((l) => !hidden.has(l.host.id)),
+      events: eventList,
+      houses: houseList.filter(listable),
     });
   });
   return router;

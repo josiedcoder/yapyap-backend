@@ -18,6 +18,7 @@ import { recheckPhoto, verifySelfies } from "../lib/verify.js";
 import { config } from "../config.js";
 import { notify } from "../lib/notify.js";
 import { visitNudge } from "../lib/nudges.js";
+import { logger } from "../logger.js";
 import { rankBadges } from "../lib/ranks.js";
 import { PUSH_CATEGORIES } from "../lib/push.js";
 import { countryCode, handleSchema } from "../lib/params.js";
@@ -323,65 +324,65 @@ export function userRoutes() {
   });
 
   router.get("/:id", async (req, res) => {
-    const user = await findUser(req.params.id);
     const viewer = req.userId;
-    const admin = await isAdmin(viewer);
-    // Accounts an admin hid from each other can't find each other's profiles.
-    if (viewer && viewer !== user.id && !admin && (await hiddenPair(viewer, user.id))) throw notFound("person");
-    const [counts] = await db
-      .select({
-        followers: sql<number>`(${users.baseFollowers} + (select count(*)::int from ${follows} where ${follows.followeeId} = ${user.id}))`,
-        following: sql<number>`(select count(*)::int from ${follows} where ${follows.followerId} = ${user.id})`,
-      })
-      .from(users)
-      .where(eq(users.id, user.id));
-    const person = (await peopleByIds([user.id])).get(user.id)!;
-    const [live] = await db
-      .select({ id: lives.id })
-      .from(lives)
-      .where(and(eq(lives.hostId, user.id), eq(lives.status, "live")));
-    let isFollowing = false;
-    let followsYou = false;
-    let blocked = false;
-    if (viewer && viewer !== user.id) {
-      isFollowing = (await followingSet(viewer, [user.id])).has(user.id);
-      followsYou = (await followingSet(user.id, [viewer])).has(viewer);
-      const [b] = await db
-        .select()
-        .from(blocks)
-        .where(and(eq(blocks.blockerId, viewer), eq(blocks.blockedId, user.id)));
-      blocked = !!b;
-      // Admins looking into an account don't show up in its visitors.
-      if (!admin) {
-        const via = typeof req.query.via === "string" ? req.query.via.slice(0, 40) : null;
-        await db
-          .insert(profileVisits)
-          .values({ userId: user.id, visitorId: viewer, via })
-          .onConflictDoUpdate({ target: [profileVisits.userId, profileVisits.visitorId], set: { at: sql`now()`, via } });
-        void visitNudge(user.id, viewer);
-      }
-    }
-    const eventRows = await db
-      .select()
-      .from(events)
-      .where(and(eq(events.hostId, user.id), gte(events.startsAt, sql`now() - interval '6 hours'`)))
-      .orderBy(asc(events.startsAt))
-      .limit(10);
+    const [user, admin] = await Promise.all([findUser(req.params.id), isAdmin(viewer)]);
+    const other = !!viewer && viewer !== user.id;
+    // Everything else at once: each lookup is a trip to the database.
     const memberOf = db.select({ id: houseMembers.houseId }).from(houseMembers).where(and(eq(houseMembers.userId, user.id), eq(houseMembers.status, "member")));
-    const houseRows = await db
-      .select()
-      .from(houses)
-      .where(or(eq(houses.hostId, user.id), inArray(houses.id, memberOf)))
-      .orderBy(desc(houses.createdAt))
-      .limit(10);
+    const [hidden, [counts], people, [live], isFollowing, followsYou, blockRows, eventRows, houseRows, moments] = await Promise.all([
+      // Accounts an admin hid from each other can't find each other's profiles.
+      other && !admin ? hiddenPair(viewer!, user.id) : Promise.resolve(false),
+      db
+        .select({
+          followers: sql<number>`(${users.baseFollowers} + (select count(*)::int from ${follows} where ${follows.followeeId} = ${user.id}))`,
+          following: sql<number>`(select count(*)::int from ${follows} where ${follows.followerId} = ${user.id})`,
+        })
+        .from(users)
+        .where(eq(users.id, user.id)),
+      peopleByIds([user.id]),
+      db
+        .select({ id: lives.id })
+        .from(lives)
+        .where(and(eq(lives.hostId, user.id), eq(lives.status, "live"))),
+      other ? followingSet(viewer, [user.id]).then((f) => f.has(user.id)) : Promise.resolve(false),
+      other ? followingSet(user.id, [viewer!]).then((f) => f.has(viewer!)) : Promise.resolve(false),
+      other ? db.select({ id: blocks.blockedId }).from(blocks).where(and(eq(blocks.blockerId, viewer!), eq(blocks.blockedId, user.id))) : Promise.resolve([]),
+      db
+        .select()
+        .from(events)
+        .where(and(eq(events.hostId, user.id), gte(events.startsAt, sql`now() - interval '6 hours'`)))
+        .orderBy(asc(events.startsAt))
+        .limit(10),
+      db
+        .select()
+        .from(houses)
+        .where(or(eq(houses.hostId, user.id), inArray(houses.id, memberOf)))
+        .orderBy(desc(houses.createdAt))
+        .limit(10),
+      momentsOf(user.id),
+    ]);
+    if (hidden) throw notFound("person");
+    const person = people.get(user.id)!;
+    const blocked = blockRows.length > 0;
+    // Admins looking into an account don't show up in its visitors. Recorded on the side.
+    if (other && !admin) {
+      const via = typeof req.query.via === "string" ? req.query.via.slice(0, 40) : null;
+      void db
+        .insert(profileVisits)
+        .values({ userId: user.id, visitorId: viewer!, via })
+        .onConflictDoUpdate({ target: [profileVisits.userId, profileVisits.visitorId], set: { at: sql`now()`, via } })
+        .then(() => visitNudge(user.id, viewer!))
+        .catch((err) => logger.warn({ err }, "couldn't record a profile visit"));
+    }
+    const [eventList, houseList] = await Promise.all([eventViews(eventRows, viewer), houseViews(houseRows, viewer)]);
     res.json({
       person,
       // Photos only, for app versions from before videos; `gallery` has both.
       photos: galleryOf(user).filter((g) => !g.video).map((g) => g.url),
       gallery: galleryOf(user),
       pk: { wins: user.pkWins, streak: user.pkStreak },
-      events: await eventViews(eventRows, viewer),
-      houses: (await houseViews(houseRows, viewer)).filter(listable),
+      events: eventList,
+      houses: houseList.filter(listable),
       bio: user.bio,
       interests: user.interests,
       following: compact(counts?.following ?? 0),
@@ -390,7 +391,7 @@ export function userRoutes() {
       giftsSent: compact(user.coinsSpent),
       joined: `Joined ${user.createdAt.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}`,
       languages: user.languages ?? "English",
-      moments: await momentsOf(user.id),
+      moments,
       giftToMessage: null,
       isFollowing,
       followsYou,

@@ -2,6 +2,7 @@ import { and, desc, eq, gt, gte, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { config } from "../config.js";
+import { memo } from "../lib/memo.js";
 import { db } from "../db/client.js";
 import {
   giftSends,
@@ -383,7 +384,7 @@ export function rankingRoutes() {
     ) as Period;
     if (type === "games") {
       const game = RANKED_GAMES.find((g) => g === req.query.game);
-      const rows = await board("games", period, game);
+      const rows = await memo(`rank:games:${period}:${game ?? ""}`, 30_000, () => board("games", period, game));
       return void res.json({
         type,
         period,
@@ -392,7 +393,7 @@ export function rankingRoutes() {
         rows,
       });
     }
-    const rows = await board(type, period);
+    const rows = await memo(`rank:${type}:${period}`, 30_000, () => board(type, period));
     res.json({
       type,
       period,
