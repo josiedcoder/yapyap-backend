@@ -1,6 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { config } from "../config.js";
+import { countQuery } from "../lib/req-stats.js";
 import { logger } from "../logger.js";
 import * as schema from "./schema.js";
 
@@ -76,7 +77,15 @@ export function retryingQuery(
   };
 }
 
-pool.query = retryingQuery(pool.query.bind(pool) as (...args: unknown[]) => Promise<unknown>) as typeof pool.query;
+const retrying = retryingQuery(pool.query.bind(pool) as (...args: unknown[]) => Promise<unknown>);
+pool.query = (async (...args: unknown[]) => {
+  const started = performance.now();
+  try {
+    return await retrying(...args);
+  } finally {
+    countQuery(performance.now() - started);
+  }
+}) as typeof pool.query;
 
 export const db = drizzle({ client: pool, schema });
 

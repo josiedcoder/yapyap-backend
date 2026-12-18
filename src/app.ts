@@ -7,6 +7,7 @@ import { pinoHttp } from "pino-http";
 import { config } from "./config.js";
 import { db } from "./db/client.js";
 import { logger } from "./logger.js";
+import { reqStats } from "./lib/req-stats.js";
 import { authenticate } from "./middleware/auth.js";
 import { errorHandler, notFoundHandler } from "./middleware/errors.js";
 import { apiLimiter } from "./middleware/rate-limit.js";
@@ -31,6 +32,8 @@ export function createApp() {
   const app = express();
   app.set("trust proxy", config.TRUST_PROXY);
 
+  // Counts each request's database queries for its log line.
+  app.use((_req, _res, next) => reqStats.run({ queries: 0, dbMs: 0 }, next));
   app.use(
     pinoHttp({
       logger,
@@ -42,8 +45,11 @@ export function createApp() {
       },
       customLogLevel: (_req, res, err) => (err || res.statusCode >= 500 ? "error" : "info"),
       // Routers rewrite req.url, so use the original.
-      customSuccessMessage: (req, res, ms) =>
-        `${req.method} ${(req as express.Request).originalUrl} ${res.statusCode} ${Math.round(ms)}ms`,
+      customSuccessMessage: (req, res, ms) => {
+        const s = reqStats.getStore();
+        const dbPart = s?.queries ? ` · db ${s.queries}q ${Math.round(s.dbMs)}ms` : "";
+        return `${req.method} ${(req as express.Request).originalUrl} ${res.statusCode} ${Math.round(ms)}ms${dbPart}`;
+      },
     }),
   );
   // Media files and uploads (disk storage). Before helmet, so pictures load anywhere.
