@@ -5,6 +5,10 @@ import { basketballBot, basketballReplayMs, createBasketball, rotateBasketball, 
 import { bowl, bowlingBot, bowlingReplayMs, createBowling, rotateBowling, type BowlingState } from "../games/bowling.js";
 import { createGolf, golfBot, golfReplayMs, rotateGolf, stroke as strokeGolf, type GolfState } from "../games/golf.js";
 import { createPool, poolBot, poolReplayMs, rotatePool, shootPool, type PoolState } from "../games/pool.js";
+import { checkersMove, checkersReplayMs, computerMove as checkersComputer, newCheckers, play as playCheckers, rotateCheckers, type CheckersState } from "../games/checkers.js";
+import { chessBot, chessMove, chessReplayMs, createChessMatch, rotateChess, type ChessMatchState } from "../games/chess-match.js";
+import { createPenalty, penaltyAction, penaltyBot, penaltyReplayMs, rotatePenalty, type PenaltyAction, type PenaltyState } from "../games/penalty.js";
+import { createSnakes, rollSnakes, rotateSnakes, snakesReplayMs, type SnakesState } from "../games/snakes.js";
 import { applyLudo, createLudo, ludoBot, type Color, type LudoAction, type LudoState } from "../games/ludo.js";
 import { newSeed, randomFrom } from "../games/rng.js";
 import { botMove, deal, goMarket, play, type Shape, type WhotState } from "../games/whot.js";
@@ -17,13 +21,14 @@ import { peopleByIds, type Person } from "./views.js";
 // uses, so nobody can fake a roll or peek at a hand. Each player is sent their own view of
 // the table, turned so they are seat 0 ("you"), with other hands and the dice seed hidden.
 
-export const MATCH_GAMES = ["ludo", "whot", "basketball", "bowling", "golf", "pool"] as const;
+export const MATCH_GAMES = ["ludo", "whot", "basketball", "bowling", "golf", "pool", "snakes", "chess", "checkers", "penalty"] as const;
 export type MatchGame = (typeof MATCH_GAMES)[number];
 export const MAX_PLAYERS = 4;
 /** Seats at the table: Pool is one against one. */
 export const maxPlayers = (game: MatchGame) => (SHOT_GAMES[game]?.max ?? MAX_PLAYERS);
-/** How long a turn waits before the computer plays it for you. */
+/** How long a turn waits before the computer plays it for you (chess and checkers get longer to think). */
 export const TURN_SECONDS = 30;
+const turnSeconds = (game: MatchGame) => SHOT_GAMES[game]?.turnSeconds ?? TURN_SECONDS;
 /** How long the computer takes over its turn in a solo game, so people watching can follow along. */
 const CPU_MS = 1_800;
 /** Seats the computer plays in a solo game. They aren't people, so they have no account. */
@@ -51,9 +56,13 @@ export type MatchAction =
   | { type: "shoot"; vx: number; vy: number }
   | { type: "bowl"; x: number; vx: number; vy: number; spin: number }
   | { type: "putt"; vx: number; vy: number }
-  | { type: "cue"; vx: number; vy: number; x?: number; y?: number };
+  | { type: "cue"; vx: number; vy: number; x?: number; y?: number }
+  | { type: "jump"; path: number[] }
+  | { type: "chess"; from: string; to: string; promotion?: "q" | "r" | "b" | "n" }
+  | { type: "kick"; u: number; v: number; p: number }
+  | { type: "dive"; u?: number; v?: number };
 
-type State = LudoState | WhotState | BasketballState | BowlingState | GolfState | PoolState;
+type State = LudoState | WhotState | BasketballState | BowlingState | GolfState | PoolState | SnakesState | CheckersState | ChessMatchState | PenaltyState;
 
 /**
  * Sports games played a shot at a time. The shot's outcome is worked out by the same physics
@@ -69,7 +78,13 @@ type ShotRules = {
   /** How long the last shot takes to watch. */
   replayMs: (s: State) => number;
   players: (s: State) => number;
+  /** Longer than the usual turn, for games that need thinking. */
+  turnSeconds?: number;
 };
+
+/** Checkers says "draw"; matches count a tie as -1, like the sports games. */
+const checkersTie = (s: CheckersState): State => (s.winner === "draw" ? ({ ...s, winner: -1 } as unknown as State) : s);
+const checkersView = (s: State): CheckersState => ((s as { winner?: unknown }).winner === -1 ? { ...(s as CheckersState), winner: "draw" } : (s as CheckersState));
 const SHOT_GAMES: Partial<Record<MatchGame, ShotRules>> = {
   basketball: {
     max: 4,
@@ -97,6 +112,56 @@ const SHOT_GAMES: Partial<Record<MatchGame, ShotRules>> = {
     rotate: (s, seat) => rotateGolf(s as GolfState, seat),
     replayMs: (s) => golfReplayMs(s as GolfState),
     players: (s) => (s as GolfState).players,
+  },
+  snakes: {
+    max: 4,
+    create: (n, seed) => createSnakes(n, seed),
+    apply: (s, seat, a) => (a.type === "roll" ? rollSnakes(s as SnakesState, seat) : s),
+    bot: () => ({ type: "roll" }),
+    rotate: (s, seat) => rotateSnakes(s as SnakesState, seat),
+    replayMs: (s) => snakesReplayMs(s as SnakesState),
+    players: (s) => (s as SnakesState).positions.length,
+  },
+  checkers: {
+    max: 2,
+    create: () => newCheckers(),
+    apply: (s, seat, a) => {
+      if (a.type !== "jump" || !Array.isArray(a.path)) return s;
+      const next = checkersMove(checkersView(s), seat, a.path);
+      return next ? checkersTie(next) : s;
+    },
+    bot: (s, seat) => {
+      // The computer plays from its own seat's side, as the rules see it.
+      const m = checkersComputer(checkersView(s), "Medium");
+      const path = m ? m.path : [];
+      return { type: "jump", path: seat === 0 ? path : path.map((sq) => 63 - sq) };
+    },
+    rotate: (s, seat) => rotateCheckers(checkersView(s), seat),
+    replayMs: (s) => checkersReplayMs(checkersView(s)),
+    players: () => 2,
+    turnSeconds: 60,
+  },
+  chess: {
+    max: 2,
+    create: () => createChessMatch(),
+    apply: (s, seat, a) => (a.type === "chess" ? (chessMove(s as ChessMatchState, seat, a) ?? s) : s),
+    bot: (s) => {
+      const m = chessBot(s as ChessMatchState);
+      return m ? { type: "chess", ...m } : { type: "chess", from: "", to: "" };
+    },
+    rotate: (s, seat) => rotateChess(s as ChessMatchState, seat),
+    replayMs: () => chessReplayMs(),
+    players: () => 2,
+    turnSeconds: 90,
+  },
+  penalty: {
+    max: 2,
+    create: (_n, seed) => createPenalty(seed),
+    apply: (s, seat, a) => (a.type === "kick" || a.type === "dive" ? penaltyAction(s as PenaltyState, seat, a as PenaltyAction) : s),
+    bot: (s) => penaltyBot(s as PenaltyState),
+    rotate: (s, seat) => rotatePenalty(s as PenaltyState, seat),
+    replayMs: (s) => penaltyReplayMs(s as PenaltyState),
+    players: () => 2,
   },
   pool: {
     max: 2,
@@ -191,6 +256,8 @@ function viewState(game: MatchGame, s: State, mySeat: number): unknown {
 /** Someone watching a match in a live: the table as the host sits, with every hand face down. */
 function watchState(game: MatchGame, s: State): unknown {
   const v = viewState(game, s, 0) as Record<string, unknown>;
+  // Nobody watching sees where a penalty's going before the keeper dives.
+  if (game === "penalty") return { ...v, pending: null };
   if (game === "ludo" || SHOT_GAMES[game]) return v;
   const w = s as WhotState;
   return { ...v, hands: w.hands.map((h, i) => Array.from({ length: h.length }, (_, k) => ({ id: `hidden-${i}-${k}`, shape: "circle", n: 0 }))) };
@@ -261,7 +328,7 @@ async function quickSeat(tx: Tx, m: Match, id: string) {
 
 function winnerSeat(m: Match) {
   const w = (m.state as State | null)?.winner;
-  return m.status === "done" && w !== undefined ? w : null;
+  return m.status === "done" && typeof w === "number" && w >= 0 ? w : null;
 }
 
 /** The host against 1–3 computer players in their live: dealt straight away. */
@@ -270,7 +337,7 @@ export async function startSolo(hostId: string, game: MatchGame, computers: numb
   return db.transaction(async (tx) => {
     const [m] = await tx
       .insert(gameMatches)
-      .values({ game, hostId, liveId, solo: true, status: "playing", seats, state: startState(game, seats.length), version: 1, startedAt: new Date(), turnDeadline: new Date(Date.now() + TURN_SECONDS * 1000) })
+      .values({ game, hostId, liveId, solo: true, status: "playing", seats, state: startState(game, seats.length), version: 1, startedAt: new Date(), turnDeadline: new Date(Date.now() + turnSeconds(game) * 1000) })
       .returning();
     await tx.insert(gamePlayers).values({ matchId: m!.id, userId: hostId, status: "joined", answeredAt: new Date() });
     return m!;
@@ -313,12 +380,12 @@ async function save(tx: Tx, m: Match, state: State) {
   for (let i = 0; i < 40 && s.winner === undefined && gone.has(s.turn); i++) s = playTurnFor(m.game, s, s.turn);
   // -1 is a tie (the sports games can end level).
   const tie = s.winner === -1;
-  const winner = s.winner !== undefined && !tie ? (seats[s.winner] ?? null) : null;
+  const winner = typeof s.winner === "number" && !tie ? (seats[s.winner] ?? null) : null;
   const winnerId = winner && !isCpu(winner) ? winner : null;
   const done = s.winner !== undefined;
   // The computer's (and sample players') turns come round quickly, but not so fast nobody watching can follow.
   // Sports games also wait for the last shot to finish playing out on screen.
-  const next = done ? null : new Date(Date.now() + replayMs(m.game, s) + ((await quickSeat(tx, m, seats[s.turn] ?? "")) ? CPU_MS : TURN_SECONDS * 1000));
+  const next = done ? null : new Date(Date.now() + replayMs(m.game, s) + ((await quickSeat(tx, m, seats[s.turn] ?? "")) ? CPU_MS : turnSeconds(m.game) * 1000));
   const [row] = await tx
     .update(gameMatches)
     .set({
@@ -377,7 +444,7 @@ export async function start(id: string) {
     if (seats.length < 2) throw new MatchError("not_enough", "Wait for at least one person to join", 409);
     const [r] = await tx
       .update(gameMatches)
-      .set({ status: "playing", seats, state: startState(m.game, seats.length), version: m.version + 1, startedAt: new Date(), turnDeadline: new Date(Date.now() + TURN_SECONDS * 1000) })
+      .set({ status: "playing", seats, state: startState(m.game, seats.length), version: m.version + 1, startedAt: new Date(), turnDeadline: new Date(Date.now() + turnSeconds(m.game) * 1000) })
       .where(eq(gameMatches.id, id))
       .returning();
     return r!;

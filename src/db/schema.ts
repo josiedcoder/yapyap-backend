@@ -457,7 +457,7 @@ export const gameMatches = pgTable(
   "game_matches",
   {
     id: id(),
-    game: text("game", { enum: ["ludo", "whot", "basketball", "bowling", "golf", "pool"] }).notNull(),
+    game: text("game", { enum: ["ludo", "whot", "basketball", "bowling", "golf", "pool", "snakes", "chess", "checkers", "penalty"] }).notNull(),
     hostId: uuid("host_id").notNull().references(() => users.id, { onDelete: "cascade" }),
     status: matchStatus("status").notNull().default("waiting"),
     /** Who sits where once it starts: user ids, host first. */

@@ -35,7 +35,7 @@ export function gameRoutes() {
 
   /* ---------- online matches ---------- */
 
-  const NAMES: Record<(typeof MATCH_GAMES)[number], string> = { ludo: "Ludo", whot: "Whot", basketball: "Basketball Shootout", bowling: "Bowling", golf: "Mini Golf", pool: "Pool" };
+  const NAMES: Record<(typeof MATCH_GAMES)[number], string> = { ludo: "Ludo", whot: "Whot", basketball: "Basketball Shootout", bowling: "Bowling", golf: "Mini Golf", pool: "Pool", snakes: "Snakes & Ladders", chess: "Chess", checkers: "Checkers", penalty: "Penalty Shootout" };
 
   /** Requests to you, and matches you're in that are waiting or being played. */
   router.get("/requests", requireAuth, async (req, res) => {
@@ -351,6 +351,10 @@ export function gameRoutes() {
           z.object({ type: z.literal("bowl"), x: z.number().finite(), vx: z.number().finite(), vy: z.number().finite(), spin: z.number().finite() }),
           z.object({ type: z.literal("putt"), vx: z.number().finite(), vy: z.number().finite() }),
           z.object({ type: z.literal("cue"), vx: z.number().finite(), vy: z.number().finite(), x: z.number().finite().optional(), y: z.number().finite().optional() }),
+          z.object({ type: z.literal("jump"), path: z.array(z.number().int().min(0).max(63)).min(2).max(12) }),
+          z.object({ type: z.literal("chess"), from: z.string().regex(/^[a-h][1-8]$/), to: z.string().regex(/^[a-h][1-8]$/), promotion: z.enum(["q", "r", "b", "n"]).optional() }),
+          z.object({ type: z.literal("kick"), u: z.number().finite(), v: z.number().finite(), p: z.number().finite() }),
+          z.object({ type: z.literal("dive"), u: z.number().finite().optional(), v: z.number().finite().optional() }),
         ]),
       })
       .parse(req.body);

@@ -27,6 +27,7 @@
     "@tensorflow/tfjs-core": "^4.22.0",
     "@vladmandic/human": "^3.3.6",
     "bcryptjs": "^3.0.3",
+    "chess.js": "^1.4.0",
     "cors": "^2.8.6",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
