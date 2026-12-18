@@ -15,6 +15,7 @@ import { recheckPhoto, verifySelfies } from "../lib/verify.js";
 import { config } from "../config.js";
 import { notify } from "../lib/notify.js";
 import { visitNudge } from "../lib/nudges.js";
+import { rankBadges } from "../lib/ranks.js";
 import { PUSH_CATEGORIES } from "../lib/push.js";
 import { countryCode, handleSchema } from "../lib/params.js";
 import { followingSet, galleryOf, peopleByIds, type Person } from "../lib/views.js";
@@ -229,6 +230,12 @@ export function meRoutes() {
 
 export function userRoutes() {
   const router = Router();
+
+  /** Their places in the Rankings top 10s, for badges on the profile. */
+  router.get("/:id/ranks", async (req, res) => {
+    const user = await findUser(req.params.id);
+    res.json({ ranks: await rankBadges(user.id) });
+  });
 
   router.get("/:id", async (req, res) => {
     const user = await findUser(req.params.id);
