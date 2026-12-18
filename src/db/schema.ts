@@ -41,6 +41,8 @@ export const users = pgTable(
     country: text("country"),
     /** Their state, province or region (Lagos, Gauteng, California), confirmed in sign-up. */
     region: text("region"),
+    /** What they're into (Music, Comedy…), picked from the app's list in sign-up. */
+    interests: text("interests").array().notNull().default(sql`'{}'::text[]`),
     /** The part of the city they're in, e.g. Wuse. Only the name is kept, never coordinates. */
     town: text("town"),
     /** Shown to others on Discover. New accounts choose while setting up; off until then. */

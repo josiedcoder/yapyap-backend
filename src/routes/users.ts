@@ -5,6 +5,7 @@ import { db } from "../db/client.js";
 import { blocks, events, follows, houseMembers, houses, lives, profileVisits, pushTokens, reports, stories, users } from "../db/schema.js";
 import { eventViews } from "./events.js";
 import { houseViews, listable } from "./houses.js";
+import { cleanInterests } from "../lib/interests.js";
 import { jobOf } from "../lib/jobs.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { compact } from "../lib/format.js";
@@ -115,6 +116,7 @@ export function meRoutes() {
         country: countryCode.nullish(),
         town: z.string().trim().max(60).nullish(),
         region: z.string().trim().max(60).nullish(),
+        interests: z.array(z.string().max(40)).max(30).transform(cleanInterests).optional(),
         discoverable: z.boolean().optional(),
         gender: z.enum(["woman", "man"]).optional(),
         nationality: z.string().trim().max(60).nullish(),
@@ -324,6 +326,7 @@ export function userRoutes() {
       events: await eventViews(eventRows, viewer),
       houses: (await houseViews(houseRows, viewer)).filter(listable),
       bio: user.bio,
+      interests: user.interests,
       following: compact(counts?.following ?? 0),
       followers: compact(counts?.followers ?? 0),
       starsEarned: compact(user.starsTotal),
