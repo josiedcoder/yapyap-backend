@@ -23,7 +23,7 @@ async function rawBoard(type: BoardType, period: Period, game?: RankedGame): Pro
       .select({ id: gameResults.userId, score: wins, played: sql<number>`count(*)::int` })
       .from(gameResults)
       // Games that were taken out of the app don't count any more.
-      .where(and(gte(gameResults.createdAt, window), game ? eq(gameResults.game, game) : inArray(gameResults.game, [...RANKED_GAMES])))
+      .where(and(eq(gameResults.ranked, true), gte(gameResults.createdAt, window), game ? eq(gameResults.game, game) : inArray(gameResults.game, [...RANKED_GAMES])))
       .groupBy(gameResults.userId)
       .having(sql`count(*) filter (where ${gameResults.result} = 'win') > 0`)
       .orderBy(desc(wins), sql`count(*)`)

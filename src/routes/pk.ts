@@ -12,6 +12,7 @@ import { logger } from "../logger.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { publish, rooms } from "../realtime/publish.js";
 import { mediaUrl } from "../storage.js";
+import { isLeader } from "../lib/leader.js";
 
 // PK battles. Two hosts who are live face off for five minutes; gifts sent in either live
 // count for that side. Each audience stays in its own live and sees both hosts side by
@@ -259,6 +260,7 @@ export function startPkTicker(io: Server) {
     if (running) return;
     running = true;
     (async () => {
+      if (!(await isLeader("pk", 2_000))) return;
       const due = await db.select().from(pkBattles).where(and(eq(pkBattles.status, "active"), lt(pkBattles.endsAt, sql`now()`)));
       for (const b of due) await finish(b);
       const over = await db.update(pkBattles).set({ status: "ended" }).where(and(eq(pkBattles.status, "punishment"), lt(pkBattles.punishUntil, sql`now()`))).returning();

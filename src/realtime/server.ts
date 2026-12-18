@@ -1,9 +1,9 @@
 import type { Server as HttpServer } from "node:http";
 import { createAdapter } from "@socket.io/redis-adapter";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { Server, type Socket } from "socket.io";
 import { db } from "../db/client.js";
-import { lives, users } from "../db/schema.js";
+import { houseMembers, houses, lives, users } from "../db/schema.js";
 import { verifyAccessToken } from "../lib/tokens.js";
 import { logger } from "../logger.js";
 import { key, redis } from "../redis.js";
@@ -114,7 +114,19 @@ export async function attachRealtime(httpServer: HttpServer) {
     socket.on(
       "house:join",
       guarded("house:join", async (houseId: unknown) => {
-        if (typeof houseId === "string" && UUID.test(houseId)) await socket.join(rooms.house(houseId));
+        if (typeof houseId !== "string" || !UUID.test(houseId)) return;
+        // Same rule as reading the posts: free houses are open, the rest only to members and the host.
+        const [house] = await db.select({ access: houses.access, hostId: houses.hostId }).from(houses).where(eq(houses.id, houseId));
+        if (!house) return;
+        if (house.access !== "free" && house.hostId !== userId) {
+          if (!userId) return;
+          const [m] = await db
+            .select({ status: houseMembers.status })
+            .from(houseMembers)
+            .where(and(eq(houseMembers.houseId, houseId), eq(houseMembers.userId, userId)));
+          if (m?.status !== "member") return;
+        }
+        await socket.join(rooms.house(houseId));
       }),
     );
     socket.on(

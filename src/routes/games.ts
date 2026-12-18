@@ -29,7 +29,8 @@ export function gameRoutes() {
     const n = await redis.incr(hour);
     if (n === 1) await redis.expire(hour, 3_600);
     if (n > 40) throw new HttpError(429, "too_many_games", "That's a lot of games. Take a break and come back soon.");
-    await db.insert(gameResults).values({ userId: me, game: body.game, result: body.result });
+    // Kept for your own history, but only refereed online matches count in Rankings.
+    await db.insert(gameResults).values({ userId: me, game: body.game, result: body.result, ranked: false });
     res.status(201).json({ ok: true });
   });
 

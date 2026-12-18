@@ -22,6 +22,7 @@ import { logger } from "../logger.js";
 import { publish, rooms } from "../realtime/publish.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { mediaUrl } from "../storage.js";
+import { isLeader } from "../lib/leader.js";
 
 // A live is a LiveKit room from the calls service, named by the live's id. The host and
 // guests on stage publish camera and mic; viewers (guests too) join hidden and only watch.
@@ -227,6 +228,7 @@ async function summaryOf(live: LiveRow) {
 export function startLiveSweep() {
   const timer = setInterval(() => {
     void (async () => {
+      if (!(await isLeader("live-sweep", 30_000))) return;
       const stale = await db
         .select({ id: lives.id })
         .from(lives)

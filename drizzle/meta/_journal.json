@@ -134,6 +134,20 @@
       "when": 1797559366620,
       "tag": "0018_event_location",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797560314574,
+      "tag": "0019_ranked_results",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797560436523,
+      "tag": "0020_scale_indexes",
+      "breakpoints": true
     }
   ]
 }

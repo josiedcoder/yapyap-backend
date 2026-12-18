@@ -45,7 +45,7 @@ export function createApp() {
     }),
   );
   // Media files and uploads (disk storage). Before helmet, so pictures load anywhere.
-  const mediaHeaders = { maxAge: "7d", immutable: true, setHeaders: (res: express.Response) => res.set("Cross-Origin-Resource-Policy", "cross-origin") };
+  const mediaHeaders = { maxAge: "7d", immutable: true, setHeaders: (res: express.Response) => res.set({ "Cross-Origin-Resource-Policy": "cross-origin", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox" }) };
   app.use(`/media/${config.S3_PREFIX}seed`, express.static(SEED_ROOT, mediaHeaders));
   app.use("/media", express.static(MEDIA_ROOT, mediaHeaders));
   app.put("/upload/:token", async (req, res) => {

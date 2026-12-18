@@ -36,7 +36,9 @@ export async function startUpload(userId: string, kind: UploadKind, contentType:
 /** Checks an upload key belongs to this person and the file arrived. Returns the key. */
 export async function claimUpload(userId: string, key: string | null | undefined, kinds: UploadKind[]) {
   if (!key) return null;
-  const ok = kinds.some((kind) => key.startsWith(`${config.S3_PREFIX}media/${kind}/${userId}/`));
+  // Keys are made by startUpload: no ".." or other path tricks to point at someone else's file.
+  const shape = /^[A-Za-z0-9/_.-]+$/.test(key) && !key.includes("..") && !key.includes("//");
+  const ok = shape && kinds.some((kind) => key.startsWith(`${config.S3_PREFIX}media/${kind}/${userId}/`));
   if (!ok) throw new HttpError(400, "bad_upload", "That upload isn't yours");
   if (!(await headObject(key))) throw new HttpError(409, "upload_incomplete", "The file hasn't finished uploading");
   return key;

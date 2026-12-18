@@ -114,6 +114,7 @@ const schema = z.object({
 
   CORS_ORIGINS: list,
   TRUST_PROXY: z.coerce.number().int().min(0).default(1),
+  DB_POOL_MAX: z.coerce.number().int().min(2).max(100).default(10),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(600),
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(30),
 });

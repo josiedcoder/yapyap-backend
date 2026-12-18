@@ -5,6 +5,7 @@ import { db } from "../db/client.js";
 import { houseMembers, housePostLikes, housePosts, houses, lives, pollVotes, users } from "../db/schema.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { clockTime, compact } from "../lib/format.js";
+import { parseId } from "../lib/params.js";
 import { notify } from "../lib/notify.js";
 import { sendPush } from "../lib/push.js";
 import { logger } from "../logger.js";
@@ -680,11 +681,13 @@ export function houseRoutes() {
   router.post("/:id/posts/:postId/vote", requireAuth, async (req, res) => {
     const me = currentUserId(req);
     const house = await houseOr404(req.params.id);
+    const m = await membership(house.id, me);
+    if (m?.status !== "member" && house.hostId !== me) throw new HttpError(403, "not_member", "Join the house to vote");
     const { option } = z.object({ option: z.number().int().min(0).max(4) }).parse(req.body);
     const [post] = await db
       .select()
       .from(housePosts)
-      .where(and(eq(housePosts.id, String(req.params.postId)), eq(housePosts.houseId, house.id), eq(housePosts.kind, "poll")));
+      .where(and(eq(housePosts.id, parseId(req.params.postId, "poll")), eq(housePosts.houseId, house.id), eq(housePosts.kind, "poll")));
     if (!post) throw notFound("poll");
     if (post.closesAt && post.closesAt < new Date()) throw new HttpError(400, "closed", "This poll has closed");
     if (option >= (post.options ?? []).length) throw new HttpError(400, "bad_option", "That option doesn't exist");

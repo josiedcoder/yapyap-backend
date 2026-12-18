@@ -271,7 +271,7 @@ export const giftSends = pgTable(
     coins: integer("coins").notNull(),
     createdAt: createdAt(),
   },
-  (t) => [index("gift_sends_live_idx").on(t.liveId), index("gift_sends_to_idx").on(t.toId, t.createdAt)],
+  (t) => [index("gift_sends_live_idx").on(t.liveId), index("gift_sends_to_idx").on(t.toId, t.createdAt), index("gift_sends_from_idx").on(t.fromId, t.createdAt), index("gift_sends_time_idx").on(t.createdAt)],
 );
 
 /** Every change to a balance, coins or stars, with what caused it. */
@@ -311,7 +311,7 @@ export const events = pgTable("events", {
   /** When ticket holders were told it's about to start. */
   remindedAt: timestamp("reminded_at", { withTimezone: true }),
   createdAt: createdAt(),
-});
+}, (t) => [index("events_starts_idx").on(t.startsAt), index("events_host_idx").on(t.hostId, t.startsAt)]);
 
 export const tickets = pgTable(
   "tickets",
@@ -446,6 +446,8 @@ export const gameResults = pgTable(
     userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
     game: text("game").notNull(),
     result: text("result", { enum: ["win", "loss", "draw"] }).notNull(),
+    /** Online matches the server refereed. Results the app reports itself (vs the computer) are practice. */
+    ranked: boolean("ranked").notNull().default(true),
     createdAt: createdAt(),
   },
   (t) => [index("game_results_game_idx").on(t.game, t.createdAt), index("game_results_time_idx").on(t.createdAt)],

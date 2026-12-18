@@ -70,7 +70,9 @@ export function authRoutes() {
       throw new HttpError(401, "apple_failed", "Apple couldn't confirm it's you. Try again.");
     }
     const sub = String(payload.sub);
-    const mail = typeof payload.email === "string" ? payload.email.toLowerCase() : null;
+    // Only an email the provider has confirmed can join an existing account with that email.
+    const confirmed = payload.email_verified === true || payload.email_verified === "true";
+    const mail = typeof payload.email === "string" && confirmed ? payload.email.toLowerCase() : null;
     const [existing] = await db.select().from(users).where(eq(users.appleSub, sub));
     if (existing) return void res.json(await signedIn(existing.id, !existing.profileDone));
     // Same email as an existing account: link them.
@@ -98,7 +100,9 @@ export function authRoutes() {
       throw new HttpError(401, "google_failed", "Google couldn't confirm it's you. Try again.");
     }
     const sub = String(payload.sub);
-    const mail = typeof payload.email === "string" ? payload.email.toLowerCase() : null;
+    // Only an email the provider has confirmed can join an existing account with that email.
+    const confirmed = payload.email_verified === true || payload.email_verified === "true";
+    const mail = typeof payload.email === "string" && confirmed ? payload.email.toLowerCase() : null;
     const [existing] = await db.select().from(users).where(eq(users.googleSub, sub));
     if (existing) return void res.json(await signedIn(existing.id, !existing.profileDone));
     if (mail) {

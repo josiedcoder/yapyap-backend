@@ -16,6 +16,7 @@ import { logger } from "../logger.js";
 import { publish, rooms } from "../realtime/publish.js";
 import { HttpError } from "./errors.js";
 import { peopleByIds, type Person } from "./views.js";
+import { isLeader } from "./leader.js";
 
 // Online matches: the server deals, rolls and checks every move with the same rules the app
 // uses, so nobody can fake a roll or peek at a hand. Each player is sent their own view of
@@ -587,7 +588,9 @@ let clock: NodeJS.Timeout | undefined;
 export function startMatchClock() {
   if (clock) return;
   clock = setInterval(() => {
-    tickMatches().catch((err: unknown) => logger.warn({ err }, "match clock failed"));
+    void isLeader("matches", 3_000)
+      .then((lead) => (lead ? tickMatches() : undefined))
+      .catch((err: unknown) => logger.warn({ err }, "match clock failed"));
   }, 3_000);
   clock.unref();
 }

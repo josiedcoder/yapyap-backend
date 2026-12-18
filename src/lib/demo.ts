@@ -12,6 +12,7 @@ import { start, type MatchGame } from "./matches.js";
 /** Sample viewers send the animated gifts, never Premium-only ones. */
 const BIG = GIFTS.slice(4).filter((g) => !isPremiumGift(g));
 import { peopleByIds } from "./views.js";
+import { isLeader } from "./leader.js";
 
 // Keeps the sample content alive in test builds: seeded stories and events roll forward
 // instead of expiring, and seeded lives get a trickle of chat and small gifts from
@@ -126,8 +127,12 @@ async function liveGames() {
 }
 
 export function startDemo(io: Server) {
+  // Each job runs on one server only (they'd double the sample chat and games otherwise).
+  const every: Record<string, number> = { refresh: 10 * 60_000, chatter: 3_500, games: 2 * 60_000, "live games": 10_000 };
   const guard = (name: string, task: () => Promise<void>) => () =>
-    void task().catch((err) => logger.warn({ err }, `demo ${name} failed`));
+    void isLeader(`demo-${name}`, every[name] ?? 10_000)
+      .then((lead) => (lead ? task() : undefined))
+      .catch((err) => logger.warn({ err }, `demo ${name} failed`));
   void guard("refresh", refresh)();
   const a = setInterval(guard("refresh", refresh), 10 * 60_000);
   const b = setInterval(guard("chatter", () => chatter(io as Server)), 3_500);

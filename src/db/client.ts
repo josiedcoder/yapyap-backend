@@ -6,7 +6,8 @@ import * as schema from "./schema.js";
 
 export const pool = new pg.Pool({
   connectionString: config.DATABASE_URL,
-  max: 10,
+  // Per API server: with several servers, keep the total under Postgres's max_connections.
+  max: config.DB_POOL_MAX,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 10_000,
   // Without keepalives, a router on the way can drop an idle connection silently, and the

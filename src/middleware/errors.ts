@@ -37,6 +37,13 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     return;
   }
 
+  // A malformed id in the URL (Postgres "invalid input syntax", 22P02): nothing has that id.
+  const pg = (err as { code?: string; cause?: { code?: string } }) ?? {};
+  if (pg.code === "22P02" || pg.cause?.code === "22P02") {
+    res.status(404).json({ error: { code: "not_found", message: "That doesn't exist" } });
+    return;
+  }
+
   // The database, Redis or another service couldn't be reached: a passing outage, not a
   // bug, so the client is told to try again.
   if (isConnectionError(err) || /Connection timeout|The client is closed|Socket closed unexpectedly/.test(String((err as Error)?.message))) {
