@@ -11,6 +11,7 @@ import { compact } from "../lib/format.js";
 import { announce } from "../lib/matches.js";
 import { giftById, GOLD_VALUE_NGN, isPremiumGift } from "../lib/gifts.js";
 import { requirePremium } from "../lib/premium.js";
+import { mentionNudge } from "../lib/nudges.js";
 import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
@@ -420,6 +421,7 @@ export function liveRoutes() {
     const user = (await peopleByIds([me])).get(me) ?? null;
     const payload = { id: message!.id, kind: "chat", text, user };
     publish(rooms.live(live.id), "live:message", { liveId: live.id, ...payload });
+    void mentionNudge(live.id, me, text);
     res.status(201).json(payload);
   });
 

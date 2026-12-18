@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db } from "../db/client.js";
 import { gameMatches, gamePlayers, gameResults, liveStage, lives, users } from "../db/schema.js";
 import { HttpError, notFound } from "../lib/errors.js";
-import { announce, leave, MATCH_GAMES, matchView, MAX_PLAYERS, maxPlayers, move, quickMatch, start, startSolo } from "../lib/matches.js";
+import { announce, leave, MATCH_GAMES, MATCH_NAMES, matchView, MAX_PLAYERS, maxPlayers, move, quickMatch, start, startSolo } from "../lib/matches.js";
 import { bringOnStage } from "./lives.js";
 import { notify } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
@@ -35,7 +35,7 @@ export function gameRoutes() {
 
   /* ---------- online matches ---------- */
 
-  const NAMES: Record<(typeof MATCH_GAMES)[number], string> = { ludo: "Ludo", whot: "Whot", basketball: "Basketball Shootout", bowling: "Bowling", golf: "Mini Golf", pool: "Pool", snakes: "Snakes & Ladders", chess: "Chess", checkers: "Checkers", penalty: "Penalty Shootout" };
+  const NAMES = MATCH_NAMES;
 
   /** Requests to you, and matches you're in that are waiting or being played. */
   router.get("/requests", requireAuth, async (req, res) => {

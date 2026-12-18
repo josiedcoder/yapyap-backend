@@ -14,7 +14,7 @@ import { mediaUrl } from "../storage.js";
 // The app registers the phone's own token (expo-notifications getDevicePushTokenAsync).
 
 /** What a person can switch off in Settings → Notifications. Matches the app's list. */
-export const PUSH_CATEGORIES = ["lives", "messages", "gifts", "follows", "events", "houses"] as const;
+export const PUSH_CATEGORIES = ["lives", "messages", "gifts", "follows", "events", "houses", "highlights"] as const;
 export type PushCategory = (typeof PUSH_CATEGORIES)[number];
 
 /** Android notification channels the app creates; each category lands in one. */
@@ -25,6 +25,7 @@ const CHANNEL: Record<PushCategory, string> = {
   follows: "activity",
   events: "activity",
   houses: "activity",
+  highlights: "activity",
 };
 
 export type PushMessage = {

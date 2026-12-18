@@ -14,6 +14,7 @@ import { grantMonthlyCoins, startBoost } from "../lib/premium.js";
 import { recheckPhoto, verifySelfies } from "../lib/verify.js";
 import { config } from "../config.js";
 import { notify } from "../lib/notify.js";
+import { visitNudge } from "../lib/nudges.js";
 import { PUSH_CATEGORIES } from "../lib/push.js";
 import { countryCode, handleSchema } from "../lib/params.js";
 import { followingSet, galleryOf, peopleByIds, type Person } from "../lib/views.js";
@@ -260,6 +261,7 @@ export function userRoutes() {
         .insert(profileVisits)
         .values({ userId: user.id, visitorId: viewer, via })
         .onConflictDoUpdate({ target: [profileVisits.userId, profileVisits.visitorId], set: { at: sql`now()`, via } });
+      void visitNudge(user.id, viewer);
     }
     const eventRows = await db
       .select()

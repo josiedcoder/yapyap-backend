@@ -404,6 +404,14 @@ async function save(tx: Tx, m: Match, state: State) {
   return row!;
 }
 
+export const MATCH_NAMES: Record<MatchGame, string> = { ludo: "Ludo", whot: "Whot", basketball: "Basketball Shootout", bowling: "Bowling", golf: "Mini Golf", pool: "Pool", snakes: "Snakes & Ladders", chess: "Chess", checkers: "Checkers", penalty: "Penalty Shootout" };
+
+let saved: ((m: Match) => void) | null = null;
+/** Called after each move (yours or the clock's): the turn and result pushes hang off this. */
+export function onMatchMoved(fn: (m: Match) => void) {
+  saved = fn;
+}
+
 /** A refused match action; the error handler sends its status and message to the app. */
 export class MatchError extends HttpError {
   constructor(code: string, message: string, status = 400) {
@@ -427,6 +435,7 @@ export async function move(id: string, userId: string, version: number, action: 
     return save(tx, m, next);
   });
   await announce(row);
+  saved?.(row);
   return row;
 }
 
@@ -551,7 +560,10 @@ export async function tickMatches() {
         const s = m.state as State;
         return save(tx, m, playTurnFor(m.game, s, s.turn));
       });
-      if (row) await announce(row);
+      if (row) {
+        await announce(row);
+        saved?.(row);
+      }
     } catch (err) {
       logger.warn({ err, id }, "couldn't play an overdue turn");
     }
