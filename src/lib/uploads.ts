@@ -7,6 +7,8 @@ import { HttpError } from "./errors.js";
 const MB = 1024 * 1024;
 const IMAGE: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic" };
 const VIDEO: Record<string, string> = { "video/mp4": "mp4", "video/quicktime": "mov" };
+/** Voice notes: phones record AAC in an .m4a; browsers record WebM or Ogg. */
+const AUDIO: Record<string, string> = { "audio/mp4": "m4a", "audio/m4a": "m4a", "audio/x-m4a": "m4a", "audio/aac": "aac", "audio/mpeg": "mp3", "audio/webm": "webm", "audio/ogg": "ogg" };
 
 export const UPLOAD_KINDS = {
   avatar: { types: IMAGE, max: 15 * MB },
@@ -18,6 +20,8 @@ export const UPLOAD_KINDS = {
   house: { types: IMAGE, max: 15 * MB },
   chat: { types: IMAGE, max: 15 * MB },
   live: { types: IMAGE, max: 15 * MB },
+  /** Voice notes in house chats (up to 5 minutes). */
+  voice: { types: AUDIO, max: 12 * MB },
   /** Verification selfies: checked, then deleted. */
   verify: { types: { "image/jpeg": "jpg" }, max: 15 * MB },
 } as const;

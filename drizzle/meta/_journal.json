@@ -183,6 +183,20 @@
       "when": 1797606532822,
       "tag": "0025_account_hides",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797607286829,
+      "tag": "0026_house_voice",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797607541924,
+      "tag": "0027_match_rematch",
+      "breakpoints": true
     }
   ]
 }

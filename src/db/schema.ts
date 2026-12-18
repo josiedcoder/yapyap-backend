@@ -188,9 +188,12 @@ export const housePosts = pgTable(
     id: id(),
     houseId: uuid("house_id").notNull().references(() => houses.id, { onDelete: "cascade" }),
     userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
-    kind: text("kind", { enum: ["text", "photo", "poll", "system"] }).notNull(),
+    kind: text("kind", { enum: ["text", "photo", "poll", "voice", "system"] }).notNull(),
     text: text("text"),
     image: text("image"),
+    /** Voice notes: the recording and how long it is. */
+    audio: text("audio"),
+    seconds: integer("seconds"),
     question: text("question"),
     options: jsonb("options").$type<string[]>(),
     closesAt: timestamp("closes_at", { withTimezone: true }),
@@ -499,6 +502,8 @@ export const gameMatches = pgTable(
     open: boolean("open").notNull().default(false),
     /** A host playing the computer in their live: it doesn't count in Rankings, and anyone can ask to play them. */
     solo: boolean("solo").notNull().default(false),
+    /** The next game between the same people, once someone asks for a rematch. */
+    rematchId: uuid("rematch_id"),
     /** Played in this live: everyone watching sees the table, with every hand hidden. */
     liveId: uuid("live_id").references(() => lives.id, { onDelete: "set null" }),
     createdAt: createdAt(),

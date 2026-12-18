@@ -295,6 +295,11 @@ export async function matchView(m: Match, viewer: string) {
     }));
   }
   const mine = rows.find((r) => r.userId === viewer);
+  // A rematch someone asked for: who's in so far, so the others can say yes in one tap.
+  const again = m.rematchId
+    ? await db.select({ userId: gamePlayers.userId, status: gamePlayers.status }).from(gamePlayers).where(eq(gamePlayers.matchId, m.rematchId))
+    : [];
+  const [next] = m.rematchId ? await db.select({ status: gameMatches.status }).from(gameMatches).where(eq(gameMatches.id, m.rematchId)) : [];
   return {
     id: m.id,
     game: m.game,
@@ -315,6 +320,15 @@ export async function matchView(m: Match, viewer: string) {
     requests: viewer === m.hostId && m.solo ? rows.filter((r) => r.status === "requested").flatMap((r) => (people.get(r.userId) ? [people.get(r.userId)!] : [])) : [],
     /** A quick match still looking for a second player. */
     open: m.open,
+    rematch:
+      m.rematchId && next && next.status !== "cancelled"
+        ? {
+            id: m.rematchId,
+            status: next.status,
+            ready: again.filter((r) => r.status === "joined").flatMap((r) => (people.get(r.userId) ? [people.get(r.userId)!] : [])),
+            meIn: again.some((r) => r.userId === viewer && r.status === "joined"),
+          }
+        : null,
     createdAt: m.createdAt.toISOString(),
   };
 }

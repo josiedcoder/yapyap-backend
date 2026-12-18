@@ -255,7 +255,7 @@ export function listable(h: { hidden: boolean; joined: boolean; isHost: boolean;
 
 /** A short line for a message: what a reply quotes and what a notification says. */
 function snippet(p: Pick<PostRow, "kind" | "text" | "question">) {
-  const t = p.kind === "poll" ? `📊 ${p.question ?? ""}` : p.kind === "photo" ? `📷 ${p.text || "Photo"}` : (p.text ?? "");
+  const t = p.kind === "poll" ? `📊 ${p.question ?? ""}` : p.kind === "photo" ? `📷 ${p.text || "Photo"}` : p.kind === "voice" ? "🎤 Voice note" : (p.text ?? "");
   return t.length > 90 ? `${t.slice(0, 89)}…` : t;
 }
 
@@ -308,6 +308,7 @@ async function postViews(rows: PostRow[], viewer?: string) {
         closed: !!r.closesAt && r.closesAt < new Date(),
       };
     }
+    if (r.kind === "voice") return { ...base, ...social, audio: mediaUrl(r.audio), seconds: r.seconds ?? 0 };
     return { ...base, ...social, text: r.text, image: mediaUrl(r.image) };
   });
 }
@@ -566,6 +567,7 @@ export function houseRoutes() {
       .discriminatedUnion("kind", [
         z.object({ kind: z.literal("text"), text: z.string().trim().min(1).max(1000) }),
         z.object({ kind: z.literal("photo"), image: z.string(), text: z.string().trim().max(500).nullish() }),
+        z.object({ kind: z.literal("voice"), audio: z.string(), seconds: z.number().int().min(1).max(300) }),
         z.object({
           kind: z.literal("poll"),
           question: z.string().trim().min(3).max(140),
@@ -580,6 +582,10 @@ export function houseRoutes() {
     if (body.kind === "photo") {
       values.image = await claimUpload(me, body.image, ["chat", "house"]);
       values.text = body.text ?? null;
+    }
+    if (body.kind === "voice") {
+      values.audio = await claimUpload(me, body.audio, ["voice"]);
+      values.seconds = body.seconds;
     }
     if (body.kind === "poll") {
       values.question = body.question;

@@ -1,0 +1,1 @@
+ALTER TABLE "game_matches" ADD COLUMN "rematch_id" uuid;

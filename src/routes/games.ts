@@ -315,6 +315,57 @@ export function gameRoutes() {
     res.json({ ok: true });
   });
 
+  /**
+   * Play again straight away. The first to ask deals a new game with the same people; it starts
+   * as soon as everyone else taps Rematch too (or accepts it from their requests).
+   */
+  router.post("/matches/:id/rematch", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const { m, p } = await matchFor(req.params.id, me);
+    if (m.status !== "done") throw new HttpError(409, "not_done", "The game isn't over yet");
+    if (m.liveId || m.solo || p.status !== "joined") throw new HttpError(400, "no_rematch", "Start a new game to play again");
+    const made = await db.transaction(async (tx) => {
+      const [old] = await tx.select().from(gameMatches).where(eq(gameMatches.id, m.id)).for("update");
+      if (old!.rematchId) {
+        const [next] = await tx.select().from(gameMatches).where(eq(gameMatches.id, old!.rematchId));
+        if (next && next.status !== "cancelled") return { id: next.id, created: false, others: [] as string[] };
+      }
+      const rows = await tx.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, m.id), eq(gamePlayers.status, "joined")));
+      const others = rows.map((r) => r.userId).filter((id) => id !== me);
+      if (!others.length) throw new HttpError(400, "no_players", "Everyone else left. Start a new game to play again");
+      const [n] = await tx.insert(gameMatches).values({ game: m.game, hostId: me }).returning();
+      await tx.insert(gamePlayers).values([
+        { matchId: n!.id, userId: me, status: "joined", answeredAt: new Date() },
+        ...others.map((userId) => ({ matchId: n!.id, userId, status: "invited" as const })),
+      ]);
+      await tx.update(gameMatches).set({ rematchId: n!.id, version: old!.version + 1 }).where(eq(gameMatches.id, m.id));
+      return { id: n!.id, created: true, others };
+    });
+    if (!made.created) {
+      // Saying yes to the rematch someone else asked for.
+      await db
+        .update(gamePlayers)
+        .set({ status: "joined", answeredAt: new Date() })
+        .where(and(eq(gamePlayers.matchId, made.id), eq(gamePlayers.userId, me), eq(gamePlayers.status, "invited")));
+      const waiting = await db.select().from(gamePlayers).where(and(eq(gamePlayers.matchId, made.id), eq(gamePlayers.status, "invited")));
+      if (!waiting.length) await start(made.id).catch(() => null);
+      else {
+        const [row] = await db.update(gameMatches).set({ version: sql`${gameMatches.version} + 1` }).where(eq(gameMatches.id, made.id)).returning();
+        await announce(row!);
+      }
+    } else {
+      const [next] = await db.select().from(gameMatches).where(eq(gameMatches.id, made.id));
+      await announce(next!);
+      await notify(
+        made.others.map((userId) => ({ userId, actorId: me, kind: "game" as const, text: `wants a rematch in ${NAMES[m.game]}`, target: { match: made.id } })),
+      );
+    }
+    // The finished game's screen shows who's in for another.
+    const [old] = await db.update(gameMatches).set({ version: sql`${gameMatches.version} + 1` }).where(eq(gameMatches.id, m.id)).returning();
+    await announce(old!);
+    res.json(await fresh(made.id, me));
+  });
+
   router.post("/matches/:id/start", requireAuth, async (req, res) => {
     const me = currentUserId(req);
     const { m } = await matchFor(req.params.id, me);
