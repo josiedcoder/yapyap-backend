@@ -298,6 +298,10 @@ export const events = pgTable("events", {
   startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
   online: boolean("online").notNull().default(true),
   place: text("place").notNull().default(""),
+  /** Two-letter code. Online events: the host's country; in person: where it happens. */
+  country: text("country"),
+  /** In-person events: the state, province or region it's in (Lagos, Gauteng, California). */
+  region: text("region"),
   cover: text("cover"),
   /** Online events: a ticket in coins. */
   coins: integer("coins"),

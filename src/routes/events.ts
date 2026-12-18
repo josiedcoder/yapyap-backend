@@ -43,6 +43,8 @@ export async function eventViews(rows: EventRow[], viewer?: string) {
         startsAt: r.startsAt.toISOString(),
         online: r.online,
         place: r.place,
+        country: r.country,
+        region: r.region,
         price: r.price,
         coins: r.coins,
         going: r.baseGoing + (g?.n ?? 0),
@@ -55,6 +57,12 @@ export async function eventViews(rows: EventRow[], viewer?: string) {
         isHost: viewer === r.hostId,
       };
     });
+}
+
+async function viewerCountry(id: string | undefined) {
+  if (!id) return null;
+  const [row] = await db.select({ country: users.country }).from(users).where(eq(users.id, id));
+  return row?.country ?? null;
 }
 
 async function eventOr404(id: string) {
@@ -80,7 +88,20 @@ export function eventRoutes() {
     if (filter === "Paid") where = and(where, sql`(${events.coins} is not null or ${events.price} is not null)`)!;
     if (filter === "This week") where = and(where, sql`${events.startsAt} < now() + interval '7 days'`)!;
     if (typeof req.query.host === "string") where = and(where, eq(events.hostId, parseId(req.query.host, "person")))!;
-    const rows = await db.select().from(events).where(where).orderBy(asc(events.startsAt)).limit(60);
+    // Where the viewer is: what they picked in the app, else their profile's country.
+    const country = typeof req.query.country === "string" && /^[A-Za-z]{2}$/.test(req.query.country) ? req.query.country.toUpperCase() : (await viewerCountry(req.userId));
+    const region = typeof req.query.region === "string" ? req.query.region.trim().slice(0, 60) : "";
+    // An in-person event is in the region if the host picked it, or (older events) its venue names it.
+    // Older events have no state saved: their venue may name the state or one of its cities.
+    const words = [region, ...(typeof req.query.places === "string" ? req.query.places.split(",") : [])].map((w) => w.trim().replace(/[%_\\]/g, "")).filter((w) => w.length >= 2).slice(0, 12);
+    const venueMatch = words.length ? sql.join(words.map((w) => sql`${events.place} ilike ${"%" + w + "%"}`), sql` or `) : sql`false`;
+    const inRegion = region ? sql`(lower(coalesce(${events.region}, '')) = lower(${region}) or (${events.region} is null and (${venueMatch})))` : sql`false`;
+    const inCountry = country ? sql`${events.country} = ${country}` : sql`false`;
+    // "Near me": online events from your country, in-person ones in your state (or country, with no state).
+    if (req.query.near === "1" && country) where = and(where, sql`(case when ${events.online} then ${inCountry} else ${inCountry} and ${region ? inRegion : sql`true`} end)`)!;
+    // Online: your country first. In person: your state, then your country. Then soonest.
+    const closeness = sql`case when ${events.online} then (case when ${inCountry} then 0 else 2 end) else (case when ${inCountry} and ${inRegion} then 0 when ${inCountry} then 1 else 2 end) end`;
+    const rows = await db.select().from(events).where(where).orderBy(closeness, asc(events.startsAt)).limit(60);
     const hidden = await hiddenSet(req.userId);
     const list = (await eventViews(rows, req.userId)).filter((e) => !hidden.has(e.host.id));
     // Featured: the most popular paid online event coming up.
@@ -103,6 +124,8 @@ export function eventRoutes() {
         startsAt: z.iso.datetime({ offset: true }),
         online: z.boolean(),
         place: z.string().trim().max(120).default(""),
+        country: z.string().regex(/^[A-Za-z]{2}$/).nullish(),
+        region: z.string().trim().max(60).nullish(),
         coins: z.number().int().min(1).max(100000).nullish(),
         price: z.string().trim().max(30).nullish(),
         cover: z.string().nullish(),
@@ -124,6 +147,8 @@ export function eventRoutes() {
         startsAt: new Date(body.startsAt),
         online: body.online,
         place: body.place || (body.online ? "Online" : ""),
+        country: body.country?.toUpperCase() ?? (await viewerCountry(me)),
+        region: body.online ? null : body.region || null,
         coins: body.online ? (body.coins ?? null) : null,
         price: body.online ? null : body.price || null,
         cover,
