@@ -23,6 +23,7 @@ import { publish, rooms } from "../realtime/publish.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { mediaUrl } from "../storage.js";
 import { isLeader } from "../lib/leader.js";
+import { key, redis } from "../redis.js";
 
 // A live is a LiveKit room from the calls service, named by the live's id. The host and
 // guests on stage publish camera and mic; viewers (guests too) join hidden and only watch.
@@ -511,6 +512,28 @@ export function liveRoutes() {
   });
 
   /**
+   * Who's watching (signed-in people), newest arrivals first, with where each stands on the
+   * stage: the host's list for bringing someone up, and the audience list for everyone.
+   */
+  router.get("/:id/viewers", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const live = await liveOr404(req.params.id);
+    const raw = await redis.get(key("live-audience", live.id));
+    const ids = (raw ? (JSON.parse(raw) as string[]) : []).filter((u) => u !== live.hostId).slice(0, 200);
+    const hidden = await hiddenSet(me);
+    const seats = ids.length
+      ? await db.select({ userId: liveStage.userId, status: liveStage.status }).from(liveStage).where(and(eq(liveStage.liveId, live.id), inArray(liveStage.userId, ids)))
+      : [];
+    const stageOf = new Map(seats.map((x) => [x.userId, x.status]));
+    const people = await peopleByIds(ids.filter((u) => !hidden.has(u)));
+    res.json({
+      viewers: ids
+        .filter((u) => people.has(u))
+        .map((u) => ({ person: people.get(u)!, stage: stageOf.get(u) ?? null })),
+    });
+  });
+
+  /**
    * A viewer asks to come on stage, or accepts the host's invitation. When the host asks
    * everyone up (inviteToStage), saying yes takes a free seat straight away; with the stage
    * full it waits as a request.
@@ -545,6 +568,8 @@ export function liveRoutes() {
   router.post("/:id/stage/:userId/accept", requireAuth, async (req, res) => {
     const live = await liveOr404(req.params.id);
     if (live.hostId !== currentUserId(req)) throw new HttpError(403, "not_host", "Only the host can do this");
+    if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
+    if (live.kind !== "group") throw new HttpError(400, "solo", "Only group lives have a stage");
     const userId = parseId(req.params.userId, "person");
     const [seat] = await db.select().from(liveStage).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, userId)));
     let status: "invited" | "on" = "invited";

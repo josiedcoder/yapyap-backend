@@ -64,6 +64,9 @@ export async function attachRealtime(httpServer: HttpServer) {
     const [live] = await db.select({ hostId: lives.hostId, demo: lives.demo, status: lives.status }).from(lives).where(eq(lives.id, liveId));
     if (!live || live.status !== "live") return;
     const real = sockets.filter((s) => s.data.userId !== live.hostId).length;
+    // Who's watching (signed in), for the host's viewer list: latest arrivals first.
+    const audience = [...new Set(sockets.map((s) => s.data.userId).filter((u): u is string => !!u && u !== live.hostId))].reverse();
+    await redis.set(key("live-audience", liveId), JSON.stringify(audience.slice(0, 300)), { EX: 6 * 3600 });
     // Seeded lives keep their sample audience and add real viewers on top.
     if (live.demo) {
       const [row] = await db.select({ viewers: lives.viewers }).from(lives).where(eq(lives.id, liveId));
@@ -77,16 +80,26 @@ export async function attachRealtime(httpServer: HttpServer) {
     publish(rooms.live(liveId), "live:viewers", { liveId, viewers: real });
   }
 
-  /** Premium members arrive with a gold entrance, at most once every 10 minutes per live. */
+  /**
+   * Says who came in, as Bigo does: a line in the chat for everyone (the app plays a soft
+   * sound for the host and the people on stage), and a gold entrance for Premium members.
+   * Once per person per live every 10 minutes; in a busy live, plain arrivals are capped at
+   * 40 a minute so the chat stays readable.
+   */
   async function announceEntrance(liveId: string, userId: string) {
-    const [u] = await db.select({ premiumUntil: users.premiumUntil }).from(users).where(eq(users.id, userId));
-    if (!u?.premiumUntil || u.premiumUntil <= new Date()) return;
     const [live] = await db.select({ hostId: lives.hostId, status: lives.status }).from(lives).where(eq(lives.id, liveId));
     if (!live || live.status !== "live" || live.hostId === userId) return;
     const first = await redis.set(key("entrance", liveId, userId), "1", { NX: true, EX: 600 });
     if (!first) return;
     const user = (await peopleByIds([userId])).get(userId);
-    if (user) publish(rooms.live(liveId), "live:entrance", { liveId, user });
+    if (!user) return;
+    if (!user.premium) {
+      const minute = key("entrance-rate", liveId, String(Math.floor(Date.now() / 60_000)));
+      const n = await redis.incr(minute);
+      if (n === 1) await redis.expire(minute, 90);
+      if (n > 40) return;
+    }
+    publish(rooms.live(liveId), "live:entrance", { liveId, user });
   }
 
   function onConnection(socket: Socket<Record<string, never>, Record<string, never>, Record<string, never>, Data>) {

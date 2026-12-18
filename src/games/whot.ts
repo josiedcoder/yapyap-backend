@@ -7,7 +7,6 @@
  * - Match the top card's shape or number. A Whot (20) goes on anything.
  * - 1  Hold on: everyone else holds, you play again.
  * - 2  Pick two: the next player picks two and misses their turn.
- * - 5  Pick three: the next player picks three and misses their turn.
  * - 8  Suspension: the next player misses their turn.
  * - 14 General market: everyone else picks one, you play again.
  * - 20 Whot: you ask for a shape; the next player must play that shape or a Whot.
@@ -69,7 +68,7 @@ export function deal(players: number, perHand = 5, random = Math.random): WhotSt
 export const top = (s: WhotState) => s.pile[s.pile.length - 1];
 
 export function isSpecial(c: Card) {
-  return [1, 2, 5, 8, 14, 20].includes(c.n);
+  return [1, 2, 8, 14, 20].includes(c.n);
 }
 
 export function canPlay(s: WhotState, c: Card) {
@@ -120,11 +119,10 @@ export function play(s: WhotState, seat: number, cardId: string, request?: Shape
 
   let turn = next(state, seat);
   if (card.n === 1) turn = seat;
-  else if (card.n === 2 || card.n === 5) {
-    const count = card.n === 2 ? 2 : 3;
-    const r = draw(state, turn, count, events);
+  else if (card.n === 2) {
+    const r = draw(state, turn, 2, events);
     state = r;
-    events.push({ kind: 'market', seat: turn, count: r.drawn, reason: count === 2 ? 'pick2' : 'pick3' });
+    events.push({ kind: 'market', seat: turn, count: r.drawn, reason: 'pick2' });
     turn = next(state, turn);
   } else if (card.n === 8) {
     events.push({ kind: 'skip', seat: turn });
@@ -164,7 +162,7 @@ export function botMove(s: WhotState, seat: number): { cardId?: string; request?
   const score = (c: Card) => {
     if (c.shape === 'whot') return -10;
     let v = count(c.shape) * 2;
-    if (nextCount <= 2 && (c.n === 2 || c.n === 5 || c.n === 8)) v += 20;
+    if (nextCount <= 2 && (c.n === 2 || c.n === 8)) v += 20;
     if (c.n === 1 || c.n === 14) v += hand.length > 2 ? 6 : 0;
     return v;
   };
