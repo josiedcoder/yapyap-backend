@@ -18,6 +18,7 @@ const CATEGORY: Record<Notice["kind"], PushCategory> = {
   house: "houses",
   message: "messages",
   mention: "messages",
+  account: "highlights",
 };
 
 /** The phone's version of a notice. Without one, it reads "{name} {text}" under "YapLive". */

@@ -323,6 +323,43 @@ export function userRoutes() {
     res.json({ ranks: await rankBadges(user.id) });
   });
 
+  /**
+   * The small card a tap on a name opens (in a live's chat, a seat): who they are and the
+   * follow state, without the whole profile, and not counted as a profile visit.
+   */
+  router.get("/:id/card", async (req, res) => {
+    const viewer = req.userId;
+    const [user, admin] = await Promise.all([findUser(req.params.id), isAdmin(viewer)]);
+    const other = !!viewer && viewer !== user.id;
+    const [hidden, [counts], people, [live], isFollowing] = await Promise.all([
+      other && !admin ? hiddenPair(viewer!, user.id) : Promise.resolve(false),
+      db
+        .select({
+          followers: sql<number>`(${users.baseFollowers} + (select count(*)::int from ${follows} where ${follows.followeeId} = ${user.id}))`,
+          following: sql<number>`(select count(*)::int from ${follows} where ${follows.followerId} = ${user.id})`,
+        })
+        .from(users)
+        .where(eq(users.id, user.id)),
+      peopleByIds([user.id]),
+      db
+        .select({ id: lives.id })
+        .from(lives)
+        .where(and(eq(lives.hostId, user.id), eq(lives.status, "live"))),
+      other ? followingSet(viewer, [user.id]).then((f) => f.has(user.id)) : Promise.resolve(false),
+    ]);
+    if (hidden) throw notFound("person");
+    res.json({
+      person: people.get(user.id)!,
+      bio: user.bio,
+      followers: compact(counts?.followers ?? 0),
+      following: compact(counts?.following ?? 0),
+      starsEarned: compact(user.starsTotal),
+      isFollowing,
+      liveId: live?.id ?? null,
+      isMe: viewer === user.id,
+    });
+  });
+
   router.get("/:id", async (req, res) => {
     const viewer = req.userId;
     const [user, admin] = await Promise.all([findUser(req.params.id), isAdmin(viewer)]);

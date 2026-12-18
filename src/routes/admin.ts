@@ -2,9 +2,10 @@ import { and, eq, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { accountHides, follows } from "../db/schema.js";
+import { accountHides, follows, users } from "../db/schema.js";
 import { hidesOf, pairOf, requireAdmin } from "../lib/admin.js";
 import { HttpError } from "../lib/errors.js";
+import { notify } from "../lib/notify.js";
 import { peopleByIds } from "../lib/views.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { findUser } from "./users.js";
@@ -41,6 +42,24 @@ export function adminRoutes() {
     const { aId, bId } = pairOf(user.id, other.id);
     await db.delete(accountHides).where(and(eq(accountHides.aId, aId), eq(accountHides.bId, bId)));
     res.json({ hidden: false });
+  });
+
+  /**
+   * Give or take away the blue tick. A tick given here has no selfie time, so a new profile
+   * photo doesn't take it away (that check is only for selfie ticks). The person hears about
+   * a new tick in their notifications and on their phone.
+   */
+  router.post("/users/:id/verified", async (req, res) => {
+    const user = await findUser(req.params.id);
+    const { verified } = z.object({ verified: z.boolean() }).parse(req.body);
+    await db.update(users).set({ verified, verifiedAt: null }).where(eq(users.id, user.id));
+    if (verified && !user.verified) {
+      void notify(
+        { userId: user.id, actorId: null, kind: "account", text: "Your account is verified. You have a blue tick now, and you can host events in person.", target: { user: user.id } },
+        { title: "You’re verified ✓", body: "You have a blue tick now, and you can host events in person." },
+      );
+    }
+    res.json({ verified });
   });
 
   return router;

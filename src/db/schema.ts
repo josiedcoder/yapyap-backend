@@ -419,7 +419,8 @@ export const notifications = pgTable(
     id: id(),
     userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
     actorId: uuid("actor_id").references(() => users.id, { onDelete: "cascade" }),
-    kind: text("kind", { enum: ["live", "follow", "gift", "event", "game", "house", "visit", "mention", "message"] }).notNull(),
+    /** `account`: news about their own account, like a blue tick from the team. */
+    kind: text("kind", { enum: ["live", "follow", "gift", "event", "game", "house", "visit", "mention", "message", "account"] }).notNull(),
     text: text("text").notNull(),
     image: text("image"),
     /** Where tapping goes: { live } | { user } | { event } | { house } | { chat }. */
