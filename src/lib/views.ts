@@ -31,6 +31,8 @@ export type Person = {
   charm: number;
   starsTotal: number;
   online: boolean;
+  /** When they were last in the app (null while online, or never seen). */
+  lastSeen: string | null;
 };
 
 const followerCount = sql<number>`(${users.baseFollowers} + (select count(*)::int from ${follows} where ${follows.followeeId} = ${users.id}))`;
@@ -60,6 +62,8 @@ export function toPerson(row: UserRow, followers = 0): Person {
     charm: level(row.starsTotal),
     starsTotal: row.starsTotal,
     online: row.demo || (!!row.onlineUntil && row.onlineUntil > new Date()),
+    // Online is "seen in the last two minutes", so they were last here two minutes before it ran out.
+    lastSeen: !row.demo && row.onlineUntil && row.onlineUntil <= new Date() ? new Date(row.onlineUntil.getTime() - 120_000).toISOString() : null,
   };
 }
 
