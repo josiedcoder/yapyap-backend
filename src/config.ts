@@ -29,7 +29,7 @@ const schema = z.object({
   /**
    * Where media goes. "disk": files on this server under MEDIA_DIR, served by the API at
    * PUBLIC_URL/media/… (seed media from seed-media/ in the repo). "s3": a private bucket
-   * (Wasabi, shared with Fanvee under S3_PREFIX) with signed links.
+   * (Wasabi: YapLive's own bucket since Dec 2026) with signed links.
    */
   STORAGE_DRIVER: z.enum(["disk", "s3"]).default("disk"),
   MEDIA_DIR: z.string().default("data/media"),
@@ -42,6 +42,8 @@ const schema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().default(""),
   S3_PREFIX: z.string().default("yapyap/"),
   MEDIA_URL_TTL_HOURS: z.coerce.number().int().min(2).max(168).default(24),
+  /** "1": at start-up, copy media from the disk into the bucket (moving to s3; see lib/media-sync.ts). */
+  MEDIA_SYNC_TO_S3: z.enum(["0", "1"]).default("0").transform((v) => v === "1"),
 
   /** The calls service (../livekit): LiveKit rooms and join tokens for lives. */
   CALLS_URL: z.string().min(1),

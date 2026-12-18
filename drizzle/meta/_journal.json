@@ -197,6 +197,13 @@
       "when": 1797607541924,
       "tag": "0027_match_rematch",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797612446893,
+      "tag": "0028_verification_requests",
+      "breakpoints": true
     }
   ]
 }

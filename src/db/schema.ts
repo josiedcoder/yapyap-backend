@@ -130,6 +130,30 @@ export const accountHides = pgTable(
   (t) => [primaryKey({ columns: [t.aId, t.bId] }), index("account_hides_b_idx").on(t.bId)],
 );
 
+/**
+ * Asking for the blue tick: a short video following the face steps (look, turn left, turn
+ * right, blink) and a photo of a government ID. An admin looks and approves or declines.
+ * The files are private and deleted once it's decided; the row stays as the record.
+ */
+export const verificationRequests = pgTable(
+  "verification_requests",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    status: text("status", { enum: ["pending", "approved", "rejected"] }).notNull().default("pending"),
+    video: text("video"),
+    idPhoto: text("id_photo"),
+    /** national_id, passport, drivers_licence, voters_card, other */
+    idType: text("id_type").notNull(),
+    /** Why it was declined, shown to them. */
+    note: text("note"),
+    reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("verification_requests_status_idx").on(t.status, t.createdAt), index("verification_requests_user_idx").on(t.userId, t.createdAt)],
+);
+
 export const reports = pgTable("reports", {
   id: id(),
   reporterId: uuid("reporter_id").references(() => users.id, { onDelete: "set null" }),

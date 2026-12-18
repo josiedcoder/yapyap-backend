@@ -14,7 +14,7 @@ import { claimUpload, deleteUserMedia, isVideoKey } from "../lib/uploads.js";
 import { handleIdeas, meView } from "../lib/me.js";
 import { isPremium } from "../lib/chats.js";
 import { grantMonthlyCoins, startBoost } from "../lib/premium.js";
-import { recheckPhoto, verifySelfies } from "../lib/verify.js";
+import { ID_TYPES, recheckPhoto, requestVerification, verificationStatus } from "../lib/verify.js";
 import { config } from "../config.js";
 import { notify } from "../lib/notify.js";
 import { visitNudge } from "../lib/nudges.js";
@@ -62,14 +62,25 @@ export function meRoutes() {
     res.json(await meView(me));
   });
 
-  /** Selfie verification: two selfies in, a blue tick out. */
+  /** Where their blue tick request stands. */
+  router.get("/verification", async (req, res) => {
+    res.json(await verificationStatus(currentUserId(req)));
+  });
+
+  /** Asking for the blue tick: the face-steps video and an ID photo, for an admin to check. */
   router.post("/verification", async (req, res) => {
     const me = currentUserId(req);
-    const body = z.object({ straight: z.string().min(1).max(300), turned: z.string().min(1).max(300) }).parse(req.body);
-    const straight = (await claimUpload(me, body.straight, ["verify"]))!;
-    const turned = (await claimUpload(me, body.turned, ["verify"]))!;
-    await verifySelfies(me, straight, turned);
-    res.json(await meView(me));
+    // App versions from before the review flow send two selfies.
+    if (req.body?.straight) throw new HttpError(426, "update_app", "Update YapLive to get verified. It now takes a short face video and a photo of your ID.");
+    const body = z
+      .object({ video: z.string().min(1).max(300), idPhoto: z.string().min(1).max(300), idType: z.enum(ID_TYPES) })
+      .parse(req.body);
+    const video = (await claimUpload(me, body.video, ["kyc"]))!;
+    const idPhoto = (await claimUpload(me, body.idPhoto, ["kyc"]))!;
+    if (!isVideoKey(video)) throw new HttpError(400, "bad_video", "Record the face steps as a video.");
+    if (isVideoKey(idPhoto)) throw new HttpError(400, "bad_id", "Add a photo of your ID.");
+    await requestVerification(me, { video, idPhoto, idType: body.idType });
+    res.json(await verificationStatus(me));
   });
 
   /** Sign-up's username step: is this one free? (Yours counts as free.) */

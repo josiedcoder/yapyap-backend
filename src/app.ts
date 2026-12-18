@@ -1,4 +1,5 @@
 import { placeCount } from "./lib/places.js";
+import { posix } from "node:path";
 import cors from "cors";
 import { sql } from "drizzle-orm";
 import express, { Router } from "express";
@@ -12,7 +13,7 @@ import { authenticate } from "./middleware/auth.js";
 import { errorHandler, notFoundHandler } from "./middleware/errors.js";
 import { apiLimiter } from "./middleware/rate-limit.js";
 import { redis } from "./redis.js";
-import { MEDIA_ROOT, readUploadToken, saveUpload, SEED_ROOT } from "./storage.js";
+import { diskPath, MEDIA_ROOT, readPrivateToken, readUploadToken, saveUpload, SEED_ROOT } from "./storage.js";
 import { authRoutes } from "./routes/auth.js";
 import { conversationRoutes } from "./routes/conversations.js";
 import { eventRoutes } from "./routes/events.js";
@@ -55,7 +56,26 @@ export function createApp() {
   // Media files and uploads (disk storage). Before helmet, so pictures load anywhere.
   const mediaHeaders = { maxAge: "7d", immutable: true, setHeaders: (res: express.Response) => res.set({ "Cross-Origin-Resource-Policy": "cross-origin", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox" }) };
   app.use(`/media/${config.S3_PREFIX}seed`, express.static(SEED_ROOT, mediaHeaders));
+  // ID documents are never public: only admins open them, through short-lived /private links.
+  app.use("/media", (req, res, next) => {
+    let path: string;
+    try {
+      path = posix.normalize(decodeURIComponent(req.path)).toLowerCase();
+    } catch {
+      return void res.status(400).end();
+    }
+    if (path.includes("/media/kyc")) return void res.status(404).end();
+    next();
+  });
   app.use("/media", express.static(MEDIA_ROOT, mediaHeaders));
+  app.get("/private/:token", (req, res) => {
+    const key = readPrivateToken(req.params.token);
+    if (!key) return void res.status(403).json({ error: { code: "expired", message: "This link has expired" } });
+    res.set({ "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "cross-origin", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox", "Referrer-Policy": "no-referrer" });
+    res.sendFile(diskPath(key), (err) => {
+      if (err && !res.headersSent) res.status(404).end();
+    });
+  });
   app.put("/upload/:token", async (req, res) => {
     const upload = readUploadToken(req.params.token);
     if (!upload) return void res.status(403).json({ error: { code: "bad_upload", message: "This upload link has expired" } });

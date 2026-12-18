@@ -74,15 +74,19 @@ export async function saveUpload(key: string, body: Readable, size: number) {
 
 /* ---------- s3 ---------- */
 
-const s3 = disk
-  ? null
-  : new S3Client({
-      endpoint: config.S3_ENDPOINT,
-      region: config.S3_REGION,
-      credentials: { accessKeyId: config.S3_ACCESS_KEY_ID, secretAccessKey: config.S3_SECRET_ACCESS_KEY },
-      requestChecksumCalculation: "WHEN_REQUIRED",
-      responseChecksumValidation: "WHEN_REQUIRED",
-    });
+/** The bucket's client, whichever driver is on (the disk-to-bucket copy needs it before the switch). */
+export function bucketClient() {
+  if (!config.S3_BUCKET || !config.S3_ACCESS_KEY_ID || !config.S3_SECRET_ACCESS_KEY) return null;
+  return new S3Client({
+    endpoint: config.S3_ENDPOINT,
+    region: config.S3_REGION,
+    credentials: { accessKeyId: config.S3_ACCESS_KEY_ID, secretAccessKey: config.S3_SECRET_ACCESS_KEY },
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    responseChecksumValidation: "WHEN_REQUIRED",
+  });
+}
+
+const s3 = disk ? null : bucketClient();
 const bucket = config.S3_BUCKET;
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -128,6 +132,36 @@ export function mediaUrl(value: string | null | undefined): string | null {
   if (!isObjectKey(value)) return value;
   if (disk) return `${config.PUBLIC_URL}/media/${value.split("/").map(encode).join("/")}`;
   return presignGetUrl(value, new Date(Math.floor(Date.now() / HOUR_MS) * HOUR_MS), config.MEDIA_URL_TTL_HOURS * 3600);
+}
+
+/* ---------- private files (ID documents) ---------- */
+
+/** Keys under here are never served at a public link: only through privateUrl, to admins. */
+export const PRIVATE_PREFIX = `${config.S3_PREFIX}media/kyc/`;
+
+const signPrivate = (data: string) => createHmac("sha256", config.JWT_SECRET).update(`private:${data}`).digest("base64url");
+
+/** A short-lived link to a private file. */
+export function privateUrl(key: string, expiresIn = 15 * 60): string {
+  if (!disk) return presignGetUrl(key, new Date(), expiresIn);
+  const data = Buffer.from(JSON.stringify({ k: key, e: Date.now() + expiresIn * 1000 })).toString("base64url");
+  return `${config.PUBLIC_URL}/private/${data}.${signPrivate(data)}`;
+}
+
+/** The key a private link names, while it's valid. */
+export function readPrivateToken(token: string): string | null {
+  const [data, mac] = token.split(".");
+  if (!data || !mac) return null;
+  const expected = Buffer.from(signPrivate(data));
+  const given = Buffer.from(mac);
+  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(data, "base64url").toString()) as { k: string; e: number };
+    if (parsed.e < Date.now() || !parsed.k.startsWith(PRIVATE_PREFIX)) return null;
+    return parsed.k;
+  } catch {
+    return null;
+  }
 }
 
 /** Where the app sends the file: a PUT link that accepts exactly this type and size. */

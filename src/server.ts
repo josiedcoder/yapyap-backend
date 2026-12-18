@@ -3,6 +3,7 @@ import { createApp } from "./app.js";
 import { config } from "./config.js";
 import { db, pool } from "./db/client.js";
 import { runMigrations } from "./db/migrate.js";
+import { syncMediaToBucket } from "./lib/media-sync.js";
 import { startDemo } from "./lib/demo.js";
 import { MATCH_NAMES, onMatchMoved, startMatchClock } from "./lib/matches.js";
 import { startNudges, turnNudge } from "./lib/nudges.js";
@@ -35,6 +36,7 @@ onMatchMoved((m) => void turnNudge(m, MATCH_NAMES[m.game]));
 startMatchClock();
 startNudges();
 const stopPk = startPkTicker(realtime.io as never);
+if (config.MEDIA_SYNC_TO_S3) void syncMediaToBucket().catch((err) => logger.error({ err }, "media sync failed"));
 
 let stopping = false;
 async function shutdown(signal: string) {

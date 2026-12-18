@@ -1,26 +1,25 @@
-import { eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { config } from "../config.js";
 import { db } from "../db/client.js";
-import { users } from "../db/schema.js";
+import { users, verificationRequests } from "../db/schema.js";
 import { logger } from "../logger.js";
 import { key, redis } from "../redis.js";
 import { deleteObject, getObject } from "../storage.js";
-import { HttpError } from "./errors.js";
+import { HttpError, notFound } from "./errors.js";
 import { facesIn, similarity, type Face } from "./face.js";
+import { notify } from "./notify.js";
 
-// Selfie verification, done automatically and free: two selfies from the front camera,
-// one looking straight at it and one with the head turned to the side.
-// - Each selfie holds one face, and the two are the same person.
-// - The head really turns between them (a printed photo or a screen can't).
-// - The straight selfie matches the face on their main profile photo.
-// Pass, and they get the blue tick everywhere. The selfies are deleted straight after.
+// Getting the blue tick: the person records a short video following the face steps (look at
+// the camera, turn left, turn right, blink) and adds a photo of a government ID. An admin
+// compares them with the profile and approves or declines. The files are private (never at a
+// public link) and deleted once it's decided.
+//
+// Older selfie ticks (verifiedAt set) still go if the main photo changes to a different face.
 
-const STRAIGHT_MAX = 0.3; // radians of yaw, about 17°
-const TURN_MIN = 0.3;
-const SAME_PERSON = 0.5; // straight vs turned selfie (side views score lower; strangers reach ~0.45)
 const MATCHES_PROFILE = 0.55;
-const TRIES_PER_DAY = 5;
+const REQUESTS_PER_DAY = 3;
 
-const fail = (code: string, message: string) => new HttpError(422, code, message);
+export const ID_TYPES = ["national_id", "passport", "drivers_licence", "voters_card", "other"] as const;
 
 async function facesOf(value: string) {
   try {
@@ -37,41 +36,93 @@ async function bestMatch(face: Face, others: Face[]) {
   return best;
 }
 
-export async function verifySelfies(userId: string, straightKey: string, turnedKey: string) {
-  try {
-    const tries = key("verify-tries", userId, new Date().toISOString().slice(0, 10));
-    const n = await redis.incr(tries);
-    if (n === 1) await redis.expire(tries, 86_400);
-    if (n > TRIES_PER_DAY) throw new HttpError(429, "too_many_tries", "You’ve tried a few times today. Try again tomorrow.");
+async function adminIds() {
+  const emails = config.ADMIN_EMAILS.map((e) => e.toLowerCase());
+  if (!emails.length) return [];
+  const rows = await db.select({ id: users.id }).from(users).where(inArray(sql`lower(${users.email})`, emails));
+  return rows.map((r) => r.id);
+}
 
-    const [u] = await db.select({ photo: users.photo, avatar: users.avatar }).from(users).where(eq(users.id, userId));
-    const profile = [u?.photo, u?.avatar].filter((k): k is string => !!k);
-    if (!profile.length) throw fail("no_profile_photo", "Add a profile photo that shows your face first.");
+/** Their latest request, for the Get verified screen. */
+export async function verificationStatus(userId: string) {
+  const [[u], [last]] = await Promise.all([
+    db.select({ verified: users.verified }).from(users).where(eq(users.id, userId)),
+    db.select().from(verificationRequests).where(eq(verificationRequests.userId, userId)).orderBy(desc(verificationRequests.createdAt)).limit(1),
+  ]);
+  return {
+    verified: !!u?.verified,
+    status: u?.verified ? ("approved" as const) : (last?.status ?? null),
+    note: last?.status === "rejected" ? last.note : null,
+    submittedAt: last?.createdAt.toISOString() ?? null,
+  };
+}
 
-    const [straight, turned] = await Promise.all([facesOf(straightKey), facesOf(turnedKey)]);
-    if (!straight?.length) throw fail("no_face", "We couldn’t see your face in the first selfie. Find good light and look at the camera.");
-    if (straight.length > 1) throw fail("many_faces", "Only you should be in the selfies.");
-    if (!turned?.length) throw fail("no_face_turned", "We couldn’t see your face in the second selfie. Turn your head slowly so your face stays in view.");
-    if (turned.length > 1) throw fail("many_faces", "Only you should be in the selfies.");
-    const s = straight[0]!;
-    const t = turned[0]!;
-    if (Math.abs(s.yaw) > STRAIGHT_MAX) throw fail("not_straight", "In the first selfie, look straight at the camera.");
-    if (Math.abs(t.yaw) < TURN_MIN || Math.abs(t.yaw - s.yaw) < TURN_MIN) throw fail("not_turned", "In the second selfie, turn your head further to one side.");
-    if ((await similarity(s, t)) < SAME_PERSON) throw fail("not_same", "The two selfies don’t look like the same person. Try again.");
+export async function requestVerification(userId: string, body: { video: string; idPhoto: string; idType: (typeof ID_TYPES)[number] }) {
+  const [u] = await db.select({ verified: users.verified, name: users.name }).from(users).where(eq(users.id, userId));
+  if (u?.verified) throw new HttpError(409, "already_verified", "You’re already verified.");
+  const [pending] = await db
+    .select({ id: verificationRequests.id })
+    .from(verificationRequests)
+    .where(and(eq(verificationRequests.userId, userId), eq(verificationRequests.status, "pending")));
+  if (pending) throw new HttpError(409, "pending", "We’re already looking at your request. You’ll get a notification when it’s done.");
+  const tries = key("verify-requests", userId, new Date().toISOString().slice(0, 10));
+  const n = await redis.incr(tries);
+  if (n === 1) await redis.expire(tries, 86_400);
+  if (n > REQUESTS_PER_DAY) throw new HttpError(429, "too_many_tries", "You’ve sent a few today. Try again tomorrow.");
 
-    let profileFaces: Face[] = [];
-    for (const value of profile) profileFaces = profileFaces.concat((await facesOf(value)) ?? []);
-    if (!profileFaces.length) throw fail("no_profile_face", "We couldn’t find your face in your profile photo. Use a clear photo of your face as your main photo.");
-    const score = await bestMatch(s, profileFaces);
-    logger.info({ userId, score: Math.round(score * 100) / 100, yaw: [s.yaw, t.yaw].map((y) => Math.round(y * 100) / 100) }, "selfie verification");
-    if (score < MATCHES_PROFILE) throw fail("not_profile", "Your selfie doesn’t match your profile photo. Use a clear photo of yourself as your main photo.");
+  await db.insert(verificationRequests).values({ userId, video: body.video, idPhoto: body.idPhoto, idType: body.idType });
+  // Admins hear about it, and the bell takes them to the list.
+  const admins = await adminIds();
+  void notify(
+    admins.map((id) => ({ userId: id, actorId: userId, kind: "account" as const, text: "asked for the blue tick. Check their ID and face video.", target: { page: "verifications" } })),
+    { title: "Verification request", body: `${u?.name ?? "Someone"} asked for the blue tick.` },
+  );
+}
 
-    await db.update(users).set({ verified: true, verifiedAt: sql`now()` }).where(eq(users.id, userId));
-    return { verified: true };
-  } finally {
-    // Never kept.
-    await Promise.allSettled([deleteObject(straightKey), deleteObject(turnedKey)]);
+const forget = (keys: (string | null)[]) =>
+  Promise.allSettled(keys.filter((k): k is string => !!k).map((k) => deleteObject(k))).then((r) => {
+    for (const x of r) if (x.status === "rejected") logger.warn({ err: x.reason }, "couldn't delete a verification file");
+  });
+
+const TOLD_APPROVED = { text: "Your account is verified. You have a blue tick now, and you can host events in person.", push: { title: "You’re verified ✓", body: "You have a blue tick now, and you can host events in person." } };
+
+/** Gives the tick and tells them, once. */
+async function giveTick(userId: string) {
+  const [was] = await db.select({ verified: users.verified }).from(users).where(eq(users.id, userId));
+  await db.update(users).set({ verified: true, verifiedAt: null }).where(eq(users.id, userId));
+  if (!was?.verified) void notify({ userId, actorId: null, kind: "account", text: TOLD_APPROVED.text, target: { user: userId } }, TOLD_APPROVED.push);
+}
+
+/**
+ * An admin's decision. Approving gives the tick (with no selfie time, so a new photo doesn't
+ * take it away); declining says why. Either way the files are deleted and they're told.
+ */
+export async function decideVerification(requestId: string, adminId: string, approve: boolean, note?: string | null) {
+  const [row] = await db.select().from(verificationRequests).where(eq(verificationRequests.id, requestId));
+  if (!row) throw notFound("request");
+  const [done] = await db
+    .update(verificationRequests)
+    .set({ status: approve ? "approved" : "rejected", note: approve ? null : (note ?? null), reviewedBy: adminId, reviewedAt: sql`now()`, video: null, idPhoto: null })
+    .where(and(eq(verificationRequests.id, requestId), eq(verificationRequests.status, "pending")))
+    .returning({ id: verificationRequests.id });
+  if (!done) throw new HttpError(409, "decided", "Someone already decided this one.");
+  await forget([row.video, row.idPhoto]);
+  if (approve) await giveTick(row.userId);
+  else {
+    const why = note ? `: ${note.replace(/[.!?\s]+$/, "")}.` : ".";
+    const text = `We couldn’t verify your account${why} Tap to try again.`;
+    void notify({ userId: row.userId, actorId: null, kind: "account", text, target: { page: "verify" } }, { title: "Verification", body: text });
   }
+}
+
+/** The tick given straight from a profile: also closes any request they had waiting. */
+export async function grantTick(userId: string, adminId: string) {
+  const open = await db
+    .select()
+    .from(verificationRequests)
+    .where(and(eq(verificationRequests.userId, userId), eq(verificationRequests.status, "pending")));
+  for (const r of open) await decideVerification(r.id, adminId, true).catch(() => {});
+  await giveTick(userId);
 }
 
 /**

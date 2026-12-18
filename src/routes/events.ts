@@ -138,7 +138,7 @@ export function eventRoutes() {
     // People meet in person at these, so only verified people can host them.
     if (!body.online) {
       const [host] = await db.select({ verified: users.verified }).from(users).where(eq(users.id, me));
-      if (!host?.verified) throw new HttpError(403, "verification_required", "Get verified to host an event in person. It takes a minute with two selfies.");
+      if (!host?.verified) throw new HttpError(403, "verification_required", "Get verified to host an event in person. Send a short face video and your ID from Get verified.");
     }
     const cover = await claimUpload(me, body.cover, ["event"]);
     const [event] = await db

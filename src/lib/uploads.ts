@@ -24,6 +24,8 @@ export const UPLOAD_KINDS = {
   voice: { types: AUDIO, max: 12 * MB },
   /** Verification selfies: checked, then deleted. */
   verify: { types: { "image/jpeg": "jpg" }, max: 15 * MB },
+  /** Asking for the blue tick: the face-steps video and the ID photo. Private, deleted once reviewed. */
+  kyc: { types: { ...IMAGE, ...VIDEO }, max: 80 * MB },
 } as const;
 export type UploadKind = keyof typeof UPLOAD_KINDS;
 
