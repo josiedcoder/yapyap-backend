@@ -74,7 +74,7 @@ const schema = z.object({
    * Creators keep this share of what a gift is worth; YapLive keeps the rest (and pays the
    * stores' fee out of it). One coin spent on someone earns them one Gold.
    */
-  CREATOR_SHARE: z.coerce.number().min(0).max(1).default(0.6),
+  CREATOR_SHARE: z.coerce.number().min(0).max(1).default(0.7),
   /** What a coin brings in, in naira: the cheapest it sells for (6,800 for ₦72,000 ≈ ₦10.59). */
   COIN_VALUE_NGN: z.coerce.number().positive().default(10.5),
   /** New chats anyone can start each month (from the 1st, Lagos time) before paying. */

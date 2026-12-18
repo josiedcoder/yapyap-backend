@@ -12,6 +12,7 @@ import { hiddenSet, peopleByIds } from "../lib/views.js";
 import { logger } from "../logger.js";
 import { publish, rooms } from "../realtime/publish.js";
 import { key, redis } from "../redis.js";
+import { callsService } from "../lib/calls-service.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 
 /** Games that report a winner. The ids match the app's. */
@@ -364,6 +365,46 @@ export function gameRoutes() {
     const [old] = await db.update(gameMatches).set({ version: sql`${gameMatches.version} + 1` }).where(eq(gameMatches.id, m.id)).returning();
     await announce(old!);
     res.json(await fresh(made.id, me));
+  });
+
+  /**
+   * Voice and video between the players: off until someone turns theirs on. GET says who's on;
+   * POST gives a token to join (each player turns their own mic and camera on).
+   */
+  const callRoom = async (matchId: string, fresh = false) => {
+    const k = key("match-call", matchId);
+    const known = fresh ? null : await redis.get(k);
+    if (known) return known;
+    const name = `match-${matchId}-${Date.now().toString(36)}`;
+    await callsService.openRoom(name, { metadata: "", maxParticipants: MAX_PLAYERS, emptyTimeoutSeconds: 15 * 60, participantEvents: "publishers" });
+    await redis.set(k, name, { EX: 6 * 3600 });
+    return name;
+  };
+  const playerOf = async (id: unknown, me: string) => {
+    const { m, p } = await matchFor(id, me);
+    if (p.status !== "joined" || m.liveId) throw new HttpError(403, "not_playing", "Only the players can talk here");
+    return m;
+  };
+  router.get("/matches/:id/call", requireAuth, async (req, res) => {
+    const m = await playerOf(req.params.id, currentUserId(req));
+    const name = await redis.get(key("match-call", m.id));
+    const on = name ? await callsService.participants(name).catch(() => [] as string[]) : [];
+    res.json({ on });
+  });
+  router.post("/matches/:id/call", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const m = await playerOf(req.params.id, me);
+    const [u] = await db.select({ name: users.name }).from(users).where(eq(users.id, me));
+    let room = await callRoom(m.id);
+    let media;
+    try {
+      media = await callsService.joinToken(room, me, u?.name ?? "Player", { canPublish: true });
+    } catch {
+      // The room closed after sitting empty: open a new one.
+      room = await callRoom(m.id, true);
+      media = await callsService.joinToken(room, me, u?.name ?? "Player", { canPublish: true });
+    }
+    res.json({ media });
   });
 
   router.post("/matches/:id/start", requireAuth, async (req, res) => {
