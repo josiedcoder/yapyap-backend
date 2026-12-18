@@ -273,9 +273,29 @@ export function liveRoutes() {
     if (typeof req.query.house === "string") {
       where = and(where, sql`${lives.houseId} in (select id from houses where slug = ${req.query.house} or id::text = ${req.query.house})`)!;
     }
-    const rows = await db.select().from(lives).where(where).orderBy(desc(lives.viewers), desc(lives.startedAt)).limit(60);
+    // Lives from the countries the viewer picked (their own by default) come first, then everyone else's.
+    const picked = typeof req.query.countries === "string" ? req.query.countries.toUpperCase().split(",").filter((c) => /^[A-Z]{2}$/.test(c)).slice(0, 12) : null;
+    const [me] = !picked && viewer ? await db.select({ country: users.country }).from(users).where(eq(users.id, viewer)) : [];
+    const first = picked ?? (me?.country ? [me.country] : []);
+    const local = first.length && tab !== "Nearby" && tab !== "Following"
+      ? sql`case when (select u.country from users u where u.id = ${lives.hostId}) in (${sql.join(first.map((c) => sql`${c}`), sql`, `)}) then 0 else 1 end`
+      : sql`0`;
+    const rows = await db.select().from(lives).where(where).orderBy(local, desc(lives.viewers), desc(lives.startedAt)).limit(60);
     const hidden = await hiddenSet(viewer);
     res.json({ lives: (await liveViews(rows, viewer)).filter((l) => !hidden.has(l.host.id)) });
+  });
+
+  /** Where people are live right now: countries by how many lives, for the Home country picker. */
+  router.get("/countries", async (_req, res) => {
+    const rows = await db
+      .select({ code: users.country, lives: sql<number>`count(*)::int` })
+      .from(lives)
+      .innerJoin(users, eq(users.id, lives.hostId))
+      .where(and(eq(lives.status, "live"), sql`${users.country} is not null`))
+      .groupBy(users.country)
+      .orderBy(desc(sql`count(*)`))
+      .limit(20);
+    res.json({ countries: rows });
   });
 
   router.get("/:id", async (req, res) => {
