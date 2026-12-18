@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
 import { blocks, events, follows, houseMembers, houses, lives, profileVisits, pushTokens, reports, stories, users } from "../db/schema.js";
@@ -21,7 +21,8 @@ import { visitNudge } from "../lib/nudges.js";
 import { rankBadges } from "../lib/ranks.js";
 import { PUSH_CATEGORIES } from "../lib/push.js";
 import { countryCode, handleSchema } from "../lib/params.js";
-import { followingSet, galleryOf, peopleByIds, type Person } from "../lib/views.js";
+import { followingSet, galleryOf, hiddenSet, peopleByIds, type Person } from "../lib/views.js";
+import { hiddenPair, isAdmin } from "../lib/admin.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { mediaUrl } from "../storage.js";
 
@@ -121,6 +122,7 @@ export function meRoutes() {
         placeId: z.number().int().positive().optional(),
         interests: z.array(z.string().max(40)).max(30).transform(cleanInterests).optional(),
         discoverable: z.boolean().optional(),
+        hideFollows: z.boolean().optional(),
         gender: z.enum(["woman", "man"]).optional(),
         nationality: z.string().trim().max(60).nullish(),
         job: z.string().trim().max(60).nullish(),
@@ -299,11 +301,11 @@ export function meRoutes() {
       .where(eq(profileVisits.userId, me))
       .orderBy(desc(profileVisits.at))
       .limit(100);
-    const people = await peopleByIds(rows.map((r) => r.visitorId));
+    const [people, hidden] = await Promise.all([peopleByIds(rows.map((r) => r.visitorId)), hiddenSet(me)]);
     res.json({
       locked: false,
       visitors: rows
-        .filter((r) => people.has(r.visitorId))
+        .filter((r) => people.has(r.visitorId) && !hidden.has(r.visitorId))
         .map((r) => ({ person: people.get(r.visitorId)!, at: r.at.toISOString(), via: r.via })),
     });
   });
@@ -323,6 +325,9 @@ export function userRoutes() {
   router.get("/:id", async (req, res) => {
     const user = await findUser(req.params.id);
     const viewer = req.userId;
+    const admin = await isAdmin(viewer);
+    // Accounts an admin hid from each other can't find each other's profiles.
+    if (viewer && viewer !== user.id && !admin && (await hiddenPair(viewer, user.id))) throw notFound("person");
     const [counts] = await db
       .select({
         followers: sql<number>`(${users.baseFollowers} + (select count(*)::int from ${follows} where ${follows.followeeId} = ${user.id}))`,
@@ -346,12 +351,15 @@ export function userRoutes() {
         .from(blocks)
         .where(and(eq(blocks.blockerId, viewer), eq(blocks.blockedId, user.id)));
       blocked = !!b;
-      const via = typeof req.query.via === "string" ? req.query.via.slice(0, 40) : null;
-      await db
-        .insert(profileVisits)
-        .values({ userId: user.id, visitorId: viewer, via })
-        .onConflictDoUpdate({ target: [profileVisits.userId, profileVisits.visitorId], set: { at: sql`now()`, via } });
-      void visitNudge(user.id, viewer);
+      // Admins looking into an account don't show up in its visitors.
+      if (!admin) {
+        const via = typeof req.query.via === "string" ? req.query.via.slice(0, 40) : null;
+        await db
+          .insert(profileVisits)
+          .values({ userId: user.id, visitorId: viewer, via })
+          .onConflictDoUpdate({ target: [profileVisits.userId, profileVisits.visitorId], set: { at: sql`now()`, via } });
+        void visitNudge(user.id, viewer);
+      }
     }
     const eventRows = await db
       .select()
@@ -387,45 +395,62 @@ export function userRoutes() {
       isFollowing,
       followsYou,
       blocked,
+      // Their followers and following lists are private (the counts still show).
+      followsHidden: user.hideFollows && viewer !== user.id && !admin,
       liveId: live?.id ?? null,
       isMe: viewer === user.id,
     });
   });
 
   async function listOf(rows: { id: string }[], viewer?: string) {
-    const people = await peopleByIds(rows.map((r) => r.id));
-    const following = await followingSet(viewer, rows.map((r) => r.id));
+    const [people, following, hidden] = await Promise.all([
+      peopleByIds(rows.map((r) => r.id)),
+      followingSet(viewer, rows.map((r) => r.id)),
+      hiddenSet(viewer),
+    ]);
     return rows
-      .filter((r) => people.has(r.id))
+      .filter((r) => people.has(r.id) && !hidden.has(r.id))
       .map((r) => ({ person: people.get(r.id)! as Person, isFollowing: following.has(r.id) }));
   }
 
+  /** A person whose lists the viewer may open, or null when they keep them private. */
+  async function listOwner(req: Request) {
+    const user = await findUser(String(req.params.id));
+    const viewer = req.userId;
+    if (viewer && viewer !== user.id && (await hiddenPair(viewer, user.id)) && !(await isAdmin(viewer))) throw notFound("person");
+    if (user.hideFollows && viewer !== user.id && !(await isAdmin(viewer))) return null;
+    return user;
+  }
+
   router.get("/:id/followers", async (req, res) => {
-    const user = await findUser(req.params.id);
+    const user = await listOwner(req);
+    if (!user) return void res.json({ people: [], hidden: true });
     const rows = await db
       .select({ id: follows.followerId })
       .from(follows)
       .where(eq(follows.followeeId, user.id))
       .orderBy(desc(follows.createdAt))
       .limit(200);
-    res.json({ people: await listOf(rows, req.userId) });
+    res.json({ people: await listOf(rows, req.userId), hidden: false });
   });
 
   router.get("/:id/following", async (req, res) => {
-    const user = await findUser(req.params.id);
+    const user = await listOwner(req);
+    if (!user) return void res.json({ people: [], hidden: true });
     const rows = await db
       .select({ id: follows.followeeId })
       .from(follows)
       .where(eq(follows.followerId, user.id))
       .orderBy(desc(follows.createdAt))
       .limit(200);
-    res.json({ people: await listOf(rows, req.userId) });
+    res.json({ people: await listOf(rows, req.userId), hidden: false });
   });
 
   router.post("/:id/follow", requireAuth, async (req, res) => {
     const me = currentUserId(req);
     const user = await findUser(req.params.id);
     if (user.id === me) throw new HttpError(400, "self", "You can't follow yourself");
+    if (await hiddenPair(me, user.id)) throw notFound("person");
     const added = await db.insert(follows).values({ followerId: me, followeeId: user.id }).onConflictDoNothing().returning();
     if (added.length) {
       // Counts toward the "new followers" of a live they're in right now.

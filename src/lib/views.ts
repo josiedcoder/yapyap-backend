@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { blocks, follows, users } from "../db/schema.js";
+import { accountHides, blocks, follows, users } from "../db/schema.js";
 import { mediaUrl } from "../storage.js";
 import { compact, level } from "./format.js";
 import { isVideoKey } from "./uploads.js";
@@ -95,13 +95,27 @@ export async function followingSet(viewerId: string | undefined, among?: string[
   return new Set(rows.map((r) => r.id));
 }
 
-/** Everyone this person blocked or was blocked by: hidden from each other. */
+/** Everyone this person blocked or was blocked by, or an admin hid them from: hidden from each other. */
 export async function hiddenSet(viewerId: string | undefined) {
   if (!viewerId) return new Set<string>();
+  const [blockRows, hidden] = await Promise.all([
+    db
+      .select({ a: blocks.blockerId, b: blocks.blockedId })
+      .from(blocks)
+      .where(sql`${blocks.blockerId} = ${viewerId} or ${blocks.blockedId} = ${viewerId}`),
+    hideSet(viewerId),
+  ]);
+  for (const r of blockRows) hidden.add(r.a === viewerId ? r.b : r.a);
+  return hidden;
+}
+
+/** Only the accounts an admin hid this person from. */
+export async function hideSet(viewerId: string | undefined) {
+  if (!viewerId) return new Set<string>();
   const rows = await db
-    .select({ a: blocks.blockerId, b: blocks.blockedId })
-    .from(blocks)
-    .where(sql`${blocks.blockerId} = ${viewerId} or ${blocks.blockedId} = ${viewerId}`);
+    .select({ a: accountHides.aId, b: accountHides.bId })
+    .from(accountHides)
+    .where(sql`${accountHides.aId} = ${viewerId} or ${accountHides.bId} = ${viewerId}`);
   return new Set(rows.map((r) => (r.a === viewerId ? r.b : r.a)));
 }
 

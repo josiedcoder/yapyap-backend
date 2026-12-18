@@ -47,6 +47,8 @@ export const users = pgTable(
     town: text("town"),
     /** Shown to others on Discover. New accounts choose while setting up; off until then. */
     discoverable: boolean("discoverable").notNull().default(false),
+    /** Others can't open their followers and following lists (the counts still show). */
+    hideFollows: boolean("hide_follows").notNull().default(false),
     /** "woman" or "man", chosen while signing up. Discover shows people the other one. */
     gender: text("gender"),
     nationality: text("nationality"),
@@ -111,6 +113,21 @@ export const blocks = pgTable(
     createdAt: createdAt(),
   },
   (t) => [primaryKey({ columns: [t.blockerId, t.blockedId] })],
+);
+
+/**
+ * Two accounts an admin hid from each other: like a block both ways, but neither of them
+ * set it and neither is told. Stored once per pair, smaller id first.
+ */
+export const accountHides = pgTable(
+  "account_hides",
+  {
+    aId: uuid("a_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    bId: uuid("b_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.aId, t.bId] }), index("account_hides_b_idx").on(t.bId)],
 );
 
 export const reports = pgTable("reports", {

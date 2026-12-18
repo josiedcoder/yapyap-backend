@@ -55,6 +55,8 @@ const schema = z.object({
   APPLE_BUNDLE_IDS: list,
   /** Sign in with Google: the OAuth client ids whose ID tokens are accepted. */
   GOOGLE_CLIENT_IDS: list,
+  /** Admins, by the email on their account. */
+  ADMIN_EMAILS: list,
 
   /** Emails (password reset codes) go through Resend; off until the key is set. */
   RESEND_API_KEY: z.string().default(""),

@@ -10,7 +10,8 @@ import { requirePremium } from "../lib/premium.js";
 import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
-import { peopleByIds } from "../lib/views.js";
+import { hideSet, peopleByIds } from "../lib/views.js";
+import { hiddenPair } from "../lib/admin.js";
 import { chatAccess, isPremium, freeChatsUsed, needsUnlock, unlock } from "../lib/chats.js";
 import { config } from "../config.js";
 import { announceWallet, earnStars, spendCoins } from "../lib/wallet.js";
@@ -67,6 +68,7 @@ function dmView(m: MessageRow, me: string, previous?: MessageRow) {
 async function convOr404(id: string, me: string) {
   const [c] = await db.select().from(conversations).where(eq(conversations.id, parseId(id, "chat")));
   if (!c || (c.aId !== me && c.bId !== me)) throw notFound("chat");
+  if (await hiddenPair(c.aId, c.bId)) throw notFound("chat");
   return c;
 }
 
@@ -95,13 +97,13 @@ async function listFor(me: string, kind: "inbox" | "requests") {
       ),
     )
     .groupBy(messages.conversationId);
-  const people = await peopleByIds(rows.map((r) => other(r, me)));
+  const [people, hidden] = await Promise.all([peopleByIds(rows.map((r) => other(r, me))), hideSet(me)]);
   const list = rows
     .map((c) => {
       const last = lasts.find((l) => l.m.conversationId === c.id)?.m;
       if (!last) return null;
       const person = people.get(other(c, me));
-      if (!person) return null;
+      if (!person || hidden.has(person.id)) return null;
       const gift = last.giftId ? giftById(last.giftId) : null;
       const text = last.text ?? (gift ? `Sent a ${gift.name}` : last.image ? "Sent a photo" : "");
       return {
@@ -139,6 +141,7 @@ export function conversationRoutes() {
     const { to } = z.object({ to: z.string() }).parse(req.body);
     const them = await findUser(to);
     if (them.id === me) throw new HttpError(400, "self", "You can't message yourself");
+    if (await hiddenPair(me, them.id)) throw notFound("person");
     if (await isBlocked(me, them.id)) throw new HttpError(403, "blocked", "You can't message this person");
     const [aId, bId] = me < them.id ? [me, them.id] : [them.id, me];
     const accepted = await follows_(them.id, me);

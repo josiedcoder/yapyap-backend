@@ -4,7 +4,7 @@ import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { events, houses, lives, notifications, users } from "../db/schema.js";
 import { ago, dayGroup } from "../lib/format.js";
-import { hiddenSet, peopleByIds } from "../lib/views.js";
+import { hiddenSet, hideSet, peopleByIds } from "../lib/views.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { mediaUrl } from "../storage.js";
 import { unreadMessages } from "./conversations.js";
@@ -19,9 +19,9 @@ export function notificationRoutes() {
   router.get("/", async (req, res) => {
     const me = currentUserId(req);
     const rows = await db.select().from(notifications).where(eq(notifications.userId, me)).orderBy(desc(notifications.createdAt)).limit(100);
-    const people = await peopleByIds(rows.map((r) => r.actorId ?? ""));
+    const [people, hidden] = await Promise.all([peopleByIds(rows.map((r) => r.actorId ?? "")), hideSet(me)]);
     res.json({
-      notices: rows.map((n) => ({
+      notices: rows.filter((n) => !n.actorId || !hidden.has(n.actorId)).map((n) => ({
         id: n.id,
         kind: n.kind,
         person: n.actorId ? (people.get(n.actorId) ?? null) : null,

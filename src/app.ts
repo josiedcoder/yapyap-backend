@@ -23,6 +23,7 @@ import { discoverRoutes, storyRoutes } from "./routes/stories.js";
 import { meRoutes, reportRoutes, userRoutes } from "./routes/users.js";
 import { catalogRoutes, purchaseRoutes, rankingRoutes, uploadRoutes, walletRoutes } from "./routes/wallet.js";
 import { gameRoutes } from "./routes/games.js";
+import { adminRoutes } from "./routes/admin.js";
 import { matchLinkPage } from "./routes/match-link.js";
 
 /** Builds the app. Connect Redis first: the rate limiters load their scripts here. */
@@ -88,6 +89,7 @@ export function createApp() {
   v1.use("/auth", authRoutes());
   v1.use("/me", meRoutes());
   v1.use("/users", userRoutes());
+  v1.use("/admin", adminRoutes());
   v1.use("/reports", reportRoutes());
   v1.use("/lives", liveRoutes());
   v1.use("/pk", pkRoutes());

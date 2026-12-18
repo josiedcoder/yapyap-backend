@@ -176,6 +176,13 @@
       "when": 1797585780966,
       "tag": "0024_payouts",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797606532822,
+      "tag": "0025_account_hides",
+      "breakpoints": true
     }
   ]
 }

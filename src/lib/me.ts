@@ -1,5 +1,6 @@
 import { eq, inArray, sql } from "drizzle-orm";
 import { config } from "../config.js";
+import { isAdminEmail } from "./admin.js";
 import { db } from "../db/client.js";
 import { freeChatsUsed } from "./chats.js";
 import { boostOf } from "./premium.js";
@@ -29,6 +30,8 @@ export async function meView(userId: string) {
     region: u.region,
     interests: u.interests,
     discoverable: u.discoverable,
+    hideFollows: u.hideFollows,
+    isAdmin: isAdminEmail(u.email),
     gender: u.gender,
     // Keys too, so the app can keep, drop or reorder photos it didn't just upload.
     photos: u.photos.map((key) => ({ key, url: mediaUrl(key), video: isVideoKey(key) })).filter((p) => !!p.url),
