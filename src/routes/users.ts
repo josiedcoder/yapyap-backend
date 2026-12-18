@@ -10,7 +10,7 @@ import { jobOf } from "../lib/jobs.js";
 import { findPlace, placeById, placeNear, searchPlaces } from "../lib/places.js";
 import { HttpError, notFound } from "../lib/errors.js";
 import { compact } from "../lib/format.js";
-import { claimUpload, isVideoKey } from "../lib/uploads.js";
+import { claimUpload, deleteUserMedia, isVideoKey } from "../lib/uploads.js";
 import { handleIdeas, meView } from "../lib/me.js";
 import { isPremium } from "../lib/chats.js";
 import { grantMonthlyCoins, startBoost } from "../lib/premium.js";
@@ -228,7 +228,9 @@ export function meRoutes() {
 
   /** Deletes the account and everything in it, as the App Store requires. */
   router.delete("/", async (req, res) => {
-    await db.delete(users).where(eq(users.id, currentUserId(req)));
+    const me = currentUserId(req);
+    await db.delete(users).where(eq(users.id, me));
+    await deleteUserMedia(me);
     res.status(204).end();
   });
 

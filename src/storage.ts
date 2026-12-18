@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
-import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { config } from "./config.js";
 
@@ -186,3 +186,15 @@ export async function deleteObject(key: string) {
   await s3!.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
 }
 
+/** Deletes every file whose key starts with this folder ("…/"), e.g. one person's uploads. */
+export async function deleteFolder(prefix: string) {
+  if (!prefix.endsWith("/")) throw new Error("folder prefixes end with /");
+  if (disk) return void (await rm(diskPath(prefix.slice(0, -1)), { recursive: true, force: true }));
+  let token: string | undefined;
+  do {
+    const page = await s3!.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: token }));
+    const keys = (page.Contents ?? []).flatMap((o) => (o.Key ? [{ Key: o.Key }] : []));
+    if (keys.length) await s3!.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: keys, Quiet: true } }));
+    token = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (token);
+}

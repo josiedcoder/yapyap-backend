@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { config } from "../config.js";
-import { headObject, presignUpload } from "../storage.js";
+import { deleteFolder, headObject, presignUpload } from "../storage.js";
+import { logger } from "../logger.js";
 import { HttpError } from "./errors.js";
 
 const MB = 1024 * 1024;
@@ -45,3 +46,11 @@ export async function claimUpload(userId: string, key: string | null | undefined
 }
 
 export const isVideoKey = (key: string) => /\.(mp4|mov)$/i.test(key);
+
+/** Removes everything a person uploaded, of every kind. Used when they delete their account. */
+export async function deleteUserMedia(userId: string) {
+  const results = await Promise.allSettled(
+    Object.keys(UPLOAD_KINDS).map((kind) => deleteFolder(`${config.S3_PREFIX}media/${kind}/${userId}/`)),
+  );
+  for (const r of results) if (r.status === "rejected") logger.error({ err: r.reason, userId }, "couldn't delete a deleted account's media");
+}
