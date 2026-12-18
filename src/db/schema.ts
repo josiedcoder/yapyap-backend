@@ -530,3 +530,26 @@ export const pkBattles = pgTable(
   },
   (t) => [index("pk_battles_status_idx").on(t.status), index("pk_battles_live_a_idx").on(t.liveA), index("pk_battles_live_b_idx").on(t.liveB)],
 );
+
+/**
+ * Store purchases (App Store and Google Play, through RevenueCat): one row per store
+ * transaction, so a purchase is credited once however many times it's reported.
+ */
+export const purchases = pgTable(
+  "purchases",
+  {
+    id: id(),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** The store's transaction id. */
+    transactionId: text("transaction_id").notNull(),
+    productId: text("product_id").notNull(),
+    kind: text("kind", { enum: ["coins", "premium"] }).notNull(),
+    coins: integer("coins").notNull().default(0),
+    store: text("store"),
+    /** Test purchases (TestFlight, App Review, Play testing): no money changed hands. */
+    sandbox: boolean("sandbox").notNull().default(false),
+    refundedAt: timestamp("refunded_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("purchases_transaction_idx").on(t.transactionId), index("purchases_user_idx").on(t.userId)],
+);

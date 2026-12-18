@@ -74,6 +74,24 @@ const schema = z.object({
   CHAT_UNLOCK_COINS: z.coerce.number().int().positive().default(30),
   /** Shown on the paywall; the real price comes from the App Store / Play once Premium is on sale. */
   PREMIUM_PRICE_LABEL: z.string().default("$4.99/month"),
+  /**
+   * In-app purchases through RevenueCat. REVENUECAT_WEBHOOK_AUTH is the Authorization header
+   * set on the RevenueCat webhook (POST /v1/purchases/revenuecat); purchases are on when it's
+   * set. REVENUECAT_SECRET_KEY (a secret API key) lets the app's "I just bought" check credit at
+   * once instead of waiting for the webhook.
+   */
+  REVENUECAT_WEBHOOK_AUTH: z.string().default(""),
+  REVENUECAT_SECRET_KEY: z.string().default(""),
+  /** The RevenueCat entitlement Premium is sold as. */
+  REVENUECAT_PREMIUM_ENTITLEMENT: z.string().default("premium"),
+  /** Store product ids: the Premium subscription, and coin packs as COIN_PRODUCT_PREFIX + coins. */
+  PREMIUM_PRODUCT_ID: z.string().default("yaplive.premium.monthly"),
+  COIN_PRODUCT_PREFIX: z.string().default("yaplive.coins."),
+  /**
+   * "on" credits test purchases (TestFlight, App Review, Play test tracks) like real ones, which
+   * App Review needs. They're marked sandbox, so cash-outs can leave their Gold out.
+   */
+  REVENUECAT_SANDBOX: z.enum(["on", "off"]).default("on"),
   /** Coins Premium members get each month. */
   PREMIUM_MONTHLY_COINS: z.coerce.number().int().min(0).default(100),
   /** A Discover boost lasts this long, once every BOOST_EVERY_DAYS. */

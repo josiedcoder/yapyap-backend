@@ -20,7 +20,7 @@ import { pkRoutes } from "./routes/pk.js";
 import { appRoutes, badgeRoutes, notificationRoutes, searchRoutes, ticketRoutes } from "./routes/misc.js";
 import { discoverRoutes, storyRoutes } from "./routes/stories.js";
 import { meRoutes, reportRoutes, userRoutes } from "./routes/users.js";
-import { catalogRoutes, rankingRoutes, uploadRoutes, walletRoutes } from "./routes/wallet.js";
+import { catalogRoutes, purchaseRoutes, rankingRoutes, uploadRoutes, walletRoutes } from "./routes/wallet.js";
 import { gameRoutes } from "./routes/games.js";
 import { matchLinkPage } from "./routes/match-link.js";
 
@@ -103,6 +103,8 @@ export function createApp() {
   v1.use("/rankings", rankingRoutes());
   v1.use("/games", gameRoutes());
   v1.use("/uploads", uploadRoutes());
+  // RevenueCat's webhook carries its own Authorization header, not a sign-in token.
+  app.use("/v1/purchases", purchaseRoutes());
   app.use("/v1", apiLimiter(), authenticate, v1);
 
   app.use(notFoundHandler);

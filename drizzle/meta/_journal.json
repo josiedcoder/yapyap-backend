@@ -148,6 +148,13 @@
       "when": 1797560436523,
       "tag": "0020_scale_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797561579795,
+      "tag": "0021_purchases",
+      "breakpoints": true
     }
   ]
 }

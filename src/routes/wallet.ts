@@ -9,6 +9,8 @@ import { ago } from "../lib/format.js";
 import { COIN_PACKS, GIFTS, GOLD_VALUE_NGN } from "../lib/gifts.js";
 import { startUpload, UPLOAD_KINDS, type UploadKind } from "../lib/uploads.js";
 import { addCoins, announceWallet } from "../lib/wallet.js";
+import { coinProductId, handleRevenueCatEvent, purchasesOn, syncPurchases, webhookAuthorized, type RevenueCatEvent } from "../lib/purchases.js";
+import { logger } from "../logger.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { board, type Period } from "../lib/ranks.js";
 import { pastLives } from "./lives.js";
@@ -48,7 +50,9 @@ export function walletRoutes() {
       starValue: GOLD_VALUE_NGN,
       creatorShare: config.CREATOR_SHARE,
       testTopup: config.TEST_TOPUP === "on",
-      packs: COIN_PACKS,
+      packs: COIN_PACKS.map((p) => ({ ...p, product: coinProductId(p.coins) })),
+      /** App Store / Google Play purchases through RevenueCat. */
+      store: { on: purchasesOn(), premiumProduct: config.PREMIUM_PRODUCT_ID, premiumEntitlement: config.REVENUECAT_PREMIUM_ENTITLEMENT },
       earnings: {
         today: totals?.today ?? 0,
         week: totals?.week ?? 0,
@@ -67,6 +71,19 @@ export function walletRoutes() {
     });
   });
 
+  /** After a store purchase: credit it now rather than waiting for RevenueCat's webhook. */
+  router.post("/purchases/sync", async (req, res) => {
+    const me = currentUserId(req);
+    let checked = false;
+    try {
+      checked = await syncPurchases(me);
+    } catch (err) {
+      logger.warn({ err }, "purchase sync failed");
+    }
+    const [user] = await db.select({ coins: users.coins, premiumUntil: users.premiumUntil }).from(users).where(eq(users.id, me));
+    res.json({ checked, coins: user?.coins ?? 0, premium: !!user?.premiumUntil && user.premiumUntil > new Date() });
+  });
+
   /** Test builds only: free coins, until in-app purchase is connected. */
   router.post("/topup", async (req, res) => {
     if (config.TEST_TOPUP !== "on") throw new HttpError(403, "topup_off", "Buying coins isn't available yet");
@@ -80,6 +97,21 @@ export function walletRoutes() {
     res.json({ coins });
   });
 
+  return router;
+}
+
+/** RevenueCat's webhook: purchases, renewals, refunds. */
+export function purchaseRoutes() {
+  const router = Router();
+  router.post("/revenuecat", async (req, res) => {
+    if (!purchasesOn()) throw new HttpError(503, "purchases_off", "Purchases aren't set up");
+    if (!webhookAuthorized(req.get("authorization"))) throw new HttpError(401, "unauthorized", "Bad authorization");
+    const event = (req.body as { event?: RevenueCatEvent } | undefined)?.event;
+    if (!event?.type) throw new HttpError(400, "bad_event", "No event");
+    const outcome = await handleRevenueCatEvent(event);
+    logger.info({ type: event.type, event: event.id, outcome }, "purchase event");
+    res.json({ ok: true, outcome });
+  });
   return router;
 }
 
