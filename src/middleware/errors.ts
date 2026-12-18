@@ -11,10 +11,12 @@ export const notFoundHandler: RequestHandler = (req, res) => {
 
 export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   if (err instanceof ZodError) {
+    // Our own wording ("Nigerian account numbers have 10 digits") is shown as is; zod's defaults aren't.
+    const ours = err.issues.find((issue) => !/^(Invalid|Required|Expected|String must|Number must|Array must|Too (small|big)|Unrecognized)/i.test(issue.message));
     res.status(400).json({
       error: {
         code: "invalid_request",
-        message: "Some fields are missing or invalid",
+        message: ours?.message ?? "Some fields are missing or invalid",
         issues: err.issues.map((issue) => ({
           path: issue.path.join("."),
           message: issue.message,

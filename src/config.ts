@@ -65,6 +65,9 @@ const schema = z.object({
    * purchase is connected. Stars earned from free coins are not real money.
    */
   TEST_TOPUP: z.enum(["on", "off"]).default("off"),
+  /** Cash-out requests. Off until real coins are sold: Gold from free test coins isn't money. */
+  CASHOUT: z.enum(["on", "off"]).default("off"),
+  CASHOUT_MIN_GOLD: z.coerce.number().int().positive().default(1000),
   /**
    * Creators keep this share of what a gift is worth; YapLive keeps the rest (and pays the
    * stores' fee out of it). One coin spent on someone earns them one Gold.

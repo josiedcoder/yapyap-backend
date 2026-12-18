@@ -557,3 +557,48 @@ export const purchases = pgTable(
   },
   (t) => [uniqueIndex("purchases_transaction_idx").on(t.transactionId), index("purchases_user_idx").on(t.userId)],
 );
+
+/** Where someone wants their Gold paid: one per person, changed any time. */
+export const payoutMethods = pgTable("payout_methods", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  type: text("type", { enum: ["bank", "crypto", "paypal"] }).notNull(),
+  /** Bank: the bank's country, two letters. */
+  country: text("country"),
+  bankName: text("bank_name"),
+  accountNumber: text("account_number"),
+  accountName: text("account_name"),
+  /** Crypto: USDT on TRC20, BEP20 or ERC20, and the wallet address. */
+  network: text("network"),
+  address: text("address"),
+  /** PayPal: the account's email. */
+  email: text("email"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** A cash-out: the Gold comes off straight away and is paid by hand, then marked paid (or returned). */
+export const payouts = pgTable(
+  "payouts",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    gold: integer("gold").notNull(),
+    /** What it was worth when asked for, in naira. */
+    valueNgn: integer("value_ngn").notNull(),
+    /** Where to pay, as it was when asked for. */
+    method: jsonb("method").notNull(),
+    status: text("status", { enum: ["pending", "paid", "returned"] }).notNull().default("pending"),
+    note: text("note"),
+    createdAt: createdAt(),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("payouts_user_idx").on(t.userId, t.createdAt),
+    index("payouts_status_idx").on(t.status),
+    // One cash-out waiting at a time, even if two requests race.
+    uniqueIndex("payouts_one_pending_idx").on(t.userId).where(sql`${t.status} = 'pending'`),
+  ],
+);

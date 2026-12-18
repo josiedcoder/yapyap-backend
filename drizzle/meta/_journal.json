@@ -169,6 +169,13 @@
       "when": 1797584634530,
       "tag": "0023_user_interests",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797585780966,
+      "tag": "0024_payouts",
+      "breakpoints": true
     }
   ]
 }
