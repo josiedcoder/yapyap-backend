@@ -50,6 +50,8 @@ export type LiveView = {
   following: boolean;
   demo: boolean;
   pk: boolean;
+  /** The game being played in this live right now (ludo, pool…), for its logo on the tile. */
+  game: string | null;
   /** Everyone who comes in is asked on stage. */
   inviteToStage: boolean;
   startedAt: string;
@@ -72,6 +74,7 @@ export async function liveViews(rows: LiveRow[], viewerId?: string): Promise<Liv
   const people = await peopleByIds([...rows.map((r) => r.hostId), ...stage.map((s) => s.userId)]);
   const following = await followingSet(viewerId, rows.map((r) => r.hostId));
   const inPk = await livesInPk(ids);
+  const games = await gamesIn(ids);
   return rows
     .filter((r) => people.has(r.hostId))
     .map((r) => {
@@ -97,6 +100,7 @@ export async function liveViews(rows: LiveRow[], viewerId?: string): Promise<Liv
         demo: r.demo,
         /** In a PK battle right now. */
         pk: inPk.has(r.id),
+        game: games.get(r.id) ?? null,
         inviteToStage: r.kind === "group" && r.inviteToStage,
         startedAt: r.startedAt.toISOString(),
         status: r.status,
@@ -154,6 +158,16 @@ async function stageOf(liveId: string) {
 
 async function announceStage(liveId: string) {
   publish(rooms.live(liveId), "live:stage", { liveId, ...(await stageOf(liveId)) });
+}
+
+/** For each live, the game being set up or played in it right now (the newest one). */
+async function gamesIn(liveIds: string[]) {
+  const rows = await db
+    .selectDistinctOn([gameMatches.liveId], { liveId: gameMatches.liveId, game: gameMatches.game })
+    .from(gameMatches)
+    .where(and(inArray(gameMatches.liveId, liveIds), inArray(gameMatches.status, ["waiting", "playing"])))
+    .orderBy(gameMatches.liveId, desc(gameMatches.createdAt));
+  return new Map(rows.map((r) => [r.liveId!, r.game as string]));
 }
 
 /** The game being played in a live right now (or that just finished, so its result shows). */
