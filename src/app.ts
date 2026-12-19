@@ -16,6 +16,7 @@ import { redis } from "./redis.js";
 import { diskPath, MEDIA_ROOT, readPrivateToken, readUploadToken, saveUpload, SEED_ROOT } from "./storage.js";
 import { authRoutes } from "./routes/auth.js";
 import { conversationRoutes } from "./routes/conversations.js";
+import { supportRoutes } from "./routes/support.js";
 import { eventRoutes } from "./routes/events.js";
 import { houseRoutes } from "./routes/houses.js";
 import { liveRoutes } from "./routes/lives.js";
@@ -126,6 +127,7 @@ export function createApp() {
   v1.use("/tickets", ticketRoutes());
   v1.use("/houses", houseRoutes());
   v1.use("/conversations", conversationRoutes());
+  v1.use("/support", supportRoutes());
   v1.use("/notifications", notificationRoutes());
   v1.use("/badges", badgeRoutes());
   v1.use("/search", searchRoutes());

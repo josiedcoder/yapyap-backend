@@ -30,6 +30,7 @@ import {
   type RevenueCatEvent,
 } from "../lib/purchases.js";
 import { logger } from "../logger.js";
+import { key, redis } from "../redis.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { board, type Period } from "../lib/ranks.js";
 import { pastLives } from "./lives.js";
@@ -43,6 +44,11 @@ export function walletRoutes() {
 
   router.get("/", async (req, res) => {
     const me = currentUserId(req);
+    // Catches purchases a webhook missed, at most once a minute; new coins arrive over the socket.
+    void redis
+      .set(key("purchase-check", me), "1", { NX: true, EX: 60 })
+      .then((first) => (first ? syncPurchases(me) : false))
+      .catch((err) => logger.warn({ err }, "background purchase check failed"));
     const [user] = await db.select().from(users).where(eq(users.id, me));
     if (!user) throw new HttpError(401, "unauthenticated", "Sign in again");
     const earned = (interval: string) =>

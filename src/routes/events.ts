@@ -9,7 +9,7 @@ import { eventWhen } from "../lib/format.js";
 import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
-import { hiddenSet, peopleByIds } from "../lib/views.js";
+import { hiddenSet, isSample, peopleByIds, SAMPLE_NO_COINS } from "../lib/views.js";
 import { announceWallet, earnStars, spendCoins } from "../lib/wallet.js";
 import { logger } from "../logger.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
@@ -174,6 +174,7 @@ export function eventRoutes() {
     const me = currentUserId(req);
     const event = await eventOr404(req.params.id);
     if (event.hostId === me) throw new HttpError(400, "host", "It's your event");
+    if (event.coins && (await isSample(event.hostId))) throw new HttpError(403, "sample", SAMPLE_NO_COINS);
     const [existing] = await db.select().from(tickets).where(and(eq(tickets.eventId, event.id), eq(tickets.userId, me)));
     if (existing) return void res.json({ code: existing.code });
     const code = ticketCode(event.title);

@@ -2,7 +2,7 @@ import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
-import { accountHides, follows, users, verificationRequests } from "../db/schema.js";
+import { accountHides, conversations, follows, users, verificationRequests } from "../db/schema.js";
 import { hidesOf, pairOf, requireAdmin } from "../lib/admin.js";
 import { HttpError } from "../lib/errors.js";
 import { decideVerification, grantTick } from "../lib/verify.js";
@@ -10,11 +10,15 @@ import { privateUrl } from "../storage.js";
 import { galleryOf, peopleByIds } from "../lib/views.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { findUser } from "./users.js";
+import { adminContactRoutes, adminSupportRoutes } from "./support.js";
+import { supportUserId } from "../lib/support.js";
 
 /** Admin tools. Anyone who isn't an admin gets a 404. */
 export function adminRoutes() {
   const router = Router();
   router.use(requireAuth, requireAdmin);
+  router.use("/support", adminSupportRoutes());
+  router.use("/contact", adminContactRoutes());
 
   /** The accounts this person is hidden from. */
   router.get("/users/:id/hides", async (req, res) => {
@@ -61,7 +65,12 @@ export function adminRoutes() {
   /** Numbers for the Admin tab. */
   router.get("/summary", async (_req, res) => {
     const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(verificationRequests).where(eq(verificationRequests.status, "pending"));
-    res.json({ pendingVerifications: row?.n ?? 0 });
+    const sid = await supportUserId();
+    const [support] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(conversations)
+      .where(and(sql`(${conversations.aId} = ${sid} or ${conversations.bId} = ${sid})`, eq(conversations.supportStatus, "open")));
+    res.json({ pendingVerifications: row?.n ?? 0, openSupport: support?.n ?? 0 });
   });
 
   /** Blue tick requests: waiting ones oldest first, decided ones newest first. */

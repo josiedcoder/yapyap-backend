@@ -31,6 +31,10 @@ export type Person = {
   charm: number;
   starsTotal: number;
   online: boolean;
+  /** A seeded sample person: labelled in the app, and nobody can spend coins on them. */
+  demo: boolean;
+  /** The YapLive Support account (support chats). */
+  support: boolean;
   /** When they were last in the app (null while online, or never seen). */
   lastSeen: string | null;
 };
@@ -62,6 +66,8 @@ export function toPerson(row: UserRow, followers = 0): Person {
     charm: level(row.starsTotal),
     starsTotal: row.starsTotal,
     online: row.demo || (!!row.onlineUntil && row.onlineUntil > new Date()),
+    demo: row.demo,
+    support: row.support,
     // Online is "seen in the last two minutes", so they were last here two minutes before it ran out.
     // Hidden on request (settings).
     lastSeen: !row.demo && !row.hideLastSeen && row.onlineUntil && row.onlineUntil <= new Date() ? new Date(row.onlineUntil.getTime() - 120_000).toISOString() : null,
@@ -125,3 +131,11 @@ export async function hideSet(viewerId: string | undefined) {
 }
 
 export { followerCount };
+
+/** Is this a seeded sample person? Coins can't be spent on them (gifts, tickets, houses). */
+export async function isSample(userId: string) {
+  const [row] = await db.select({ demo: users.demo, support: users.support }).from(users).where(eq(users.id, userId));
+  return !!row?.demo || !!row?.support;
+}
+
+export const SAMPLE_NO_COINS = "This is a sample account. Gifts and paid extras go to real people only.";

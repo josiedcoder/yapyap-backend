@@ -10,7 +10,7 @@ import { notify } from "../lib/notify.js";
 import { sendPush } from "../lib/push.js";
 import { logger } from "../logger.js";
 import { claimUpload } from "../lib/uploads.js";
-import { followingSet, hiddenSet, peopleByIds } from "../lib/views.js";
+import { followingSet, hiddenSet, isSample, peopleByIds, SAMPLE_NO_COINS } from "../lib/views.js";
 import { liveViews } from "./lives.js";
 import { announceWallet, earnStars, spendCoins } from "../lib/wallet.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
@@ -473,6 +473,7 @@ export function houseRoutes() {
       await notify({ userId: house.hostId, actorId: me, kind: "house", text: `asked to join ${house.name}`, target: { house: house.slug } }, { title: "🏠 Someone wants in" });
       return void res.json({ status: "requested" });
     }
+    if (house.access === "paid" && house.hostId !== me && (await isSample(house.hostId))) throw new HttpError(403, "sample", SAMPLE_NO_COINS);
     let coinsLeft: number | null = null;
     await db.transaction(async (tx) => {
       let until: Date | null = null;

@@ -178,38 +178,70 @@ export async function handleRevenueCatEvent(e: RevenueCatEvent) {
   return "ignored";
 }
 
-type Subscriber = {
-  subscriber?: {
-    entitlements?: Record<string, { expires_date: string | null; product_identifier?: string }>;
-    non_subscriptions?: Record<string, { id: string; store_transaction_id?: string; is_sandbox?: boolean; store?: string }[]>;
-  };
-};
+// RevenueCat's v2 API names products and entitlements by its own ids; these turn them into
+// store product ids (yaplive.coins.1200) and entitlement keys (premium). They never change.
+const storeIds = new Map<string, string>();
+const entitlementKeys = new Map<string, string>();
 
-/**
- * Right after a purchase the app asks us to check, so coins show up before the webhook lands.
- * Reads the person's purchases from RevenueCat (needs REVENUECAT_SECRET_KEY) and credits any
- * we haven't seen; the webhook then finds them already credited.
- */
-export async function syncPurchases(userId: string) {
-  if (!config.REVENUECAT_SECRET_KEY) return false;
-  const res = await fetch(`https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(userId)}`, {
+async function rc<T>(path: string): Promise<T | null> {
+  const res = await fetch(`https://api.revenuecat.com/v2/projects/${config.REVENUECAT_PROJECT_ID}${path}`, {
     headers: { Authorization: `Bearer ${config.REVENUECAT_SECRET_KEY}`, Accept: "application/json" },
     signal: AbortSignal.timeout(8000),
   });
-  if (!res.ok) {
-    logger.warn({ status: res.status }, "RevenueCat subscriber lookup failed");
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`RevenueCat ${res.status} on ${path.split("/")[1]}`);
+  return (await res.json()) as T;
+}
+
+async function storeIdOf(productId: string) {
+  if (!storeIds.has(productId)) {
+    const p = await rc<{ store_identifier?: string }>(`/products/${encodeURIComponent(productId)}`);
+    if (p?.store_identifier) storeIds.set(productId, p.store_identifier);
+  }
+  return storeIds.get(productId) ?? null;
+}
+
+async function entitlementKeyOf(entitlementId: string) {
+  if (!entitlementKeys.has(entitlementId)) {
+    const e = await rc<{ lookup_key?: string }>(`/entitlements/${encodeURIComponent(entitlementId)}`);
+    if (e?.lookup_key) entitlementKeys.set(entitlementId, e.lookup_key);
+  }
+  return entitlementKeys.get(entitlementId) ?? null;
+}
+
+type RcPurchase = { id: string; product_id: string; status: string; environment: string; store?: string; store_purchase_identifier?: string | null };
+type RcEntitlement = { entitlement_id: string; expires_at: number | null };
+
+/**
+ * Right after a purchase the app asks us to check, so coins show up before the webhook lands;
+ * opening the wallet checks too, which catches anything a webhook missed. Reads the person's
+ * purchases from RevenueCat and credits any we haven't seen (the store transaction id is the
+ * same one the webhook sends, so nothing is credited twice).
+ */
+export async function syncPurchases(userId: string) {
+  if (!config.REVENUECAT_SECRET_KEY) return false;
+  const customer = `/customers/${encodeURIComponent(userId)}`;
+  try {
+    const [bought, active] = await Promise.all([
+      rc<{ items: RcPurchase[] }>(`${customer}/purchases?limit=100`),
+      rc<{ items: RcEntitlement[] }>(`${customer}/active_entitlements`),
+    ]);
+    const allowSandbox = config.REVENUECAT_SANDBOX === "on";
+    for (const p of bought?.items ?? []) {
+      if (p.status !== "owned") continue;
+      const sandbox = p.environment === "sandbox";
+      if (sandbox && !allowSandbox) continue;
+      const productId = await storeIdOf(p.product_id);
+      if (!productId || !packOf(productId)) continue;
+      await creditCoins({ userId, transactionId: p.store_purchase_identifier ?? p.id, productId, store: p.store, sandbox });
+    }
+    for (const e of active?.items ?? []) {
+      if (!e.expires_at) continue;
+      if ((await entitlementKeyOf(e.entitlement_id)) === config.REVENUECAT_PREMIUM_ENTITLEMENT) await extendPremium(userId, new Date(e.expires_at));
+    }
+    return true;
+  } catch (err) {
+    logger.warn({ err }, "RevenueCat purchase check failed");
     return false;
   }
-  const body = (await res.json()) as Subscriber;
-  const allowSandbox = config.REVENUECAT_SANDBOX === "on";
-  for (const [productId, list] of Object.entries(body.subscriber?.non_subscriptions ?? {})) {
-    if (!packOf(productId)) continue;
-    for (const p of list) {
-      if (p.is_sandbox && !allowSandbox) continue;
-      await creditCoins({ userId, transactionId: p.store_transaction_id ?? p.id, productId, store: p.store, sandbox: !!p.is_sandbox });
-    }
-  }
-  const ent = body.subscriber?.entitlements?.[config.REVENUECAT_PREMIUM_ENTITLEMENT];
-  if (ent?.expires_date) await extendPremium(userId, new Date(ent.expires_date));
-  return true;
 }

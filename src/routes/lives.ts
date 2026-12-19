@@ -15,7 +15,7 @@ import { mentionNudge } from "../lib/nudges.js";
 import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
-import { followingSet, hiddenSet, peopleByIds, type Person } from "../lib/views.js";
+import { followingSet, hiddenSet, isSample, peopleByIds, SAMPLE_NO_COINS, type Person } from "../lib/views.js";
 import { endPkFor, livesInPk, scorePkGift } from "./pk.js";
 import { announceWallet, earnFromGift, spendForGift } from "../lib/wallet.js";
 import { bumpTask } from "../lib/tasks.js";
@@ -488,6 +488,7 @@ export function liveRoutes() {
       toId = body.to;
     }
     if (toId === me) throw new HttpError(400, "self", "You can't send yourself a gift");
+    if (live.demo || (await isSample(toId))) throw new HttpError(403, "sample", SAMPLE_NO_COINS);
     const coins = gift.coins * body.count;
     const toName = await hostName(toId);
     const fromName = await hostName(me);

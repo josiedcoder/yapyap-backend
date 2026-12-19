@@ -62,6 +62,8 @@ export const users = pgTable(
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
     /** Seeded sample people. */
     demo: boolean("demo").notNull().default(false),
+    /** The YapLive Support account: admins answer support chats as it. One of these. */
+    support: boolean("support").notNull().default(false),
     /** Seeded people: followers they "already had", added to real follows when shown. */
     baseFollowers: integer("base_followers").notNull().default(0),
     /** Spendable balance. */
@@ -433,6 +435,9 @@ export const conversations = pgTable(
      */
     unlockedAt: timestamp("unlocked_at", { withTimezone: true }),
     unlockedVia: text("unlocked_via", { enum: ["free", "coins", "premium", "reply", "legacy"] }),
+    /** Support chats: what it's about (complaint, suggestion…) and whether it's still open. */
+    topic: text("topic"),
+    supportStatus: text("support_status", { enum: ["open", "resolved"] }),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("conversations_pair_key").on(t.aId, t.bId), index("conversations_started_idx").on(t.startedBy, t.unlockedVia, t.unlockedAt)],
@@ -691,3 +696,10 @@ export const taskProgress = pgTable(
   },
   (t) => [primaryKey({ columns: [t.userId, t.day, t.task] })],
 );
+
+/** Settings admins change in the app, by key (e.g. "contact": email and social links). */
+export const appSettings = pgTable("app_settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

@@ -10,12 +10,13 @@ import { requirePremium } from "../lib/premium.js";
 import { notify, pushOnly } from "../lib/notify.js";
 import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
-import { hideSet, peopleByIds } from "../lib/views.js";
+import { hideSet, isSample, peopleByIds, SAMPLE_NO_COINS } from "../lib/views.js";
 import { hiddenPair } from "../lib/admin.js";
 import { chatAccess, isPremium, freeChatsUsed, needsUnlock, unlock } from "../lib/chats.js";
 import { config } from "../config.js";
 import { announceWallet, earnFromGift, spendCoins, spendForGift } from "../lib/wallet.js";
 import { bumpTask } from "../lib/tasks.js";
+import { isSupportUser, onSupportMessage } from "../lib/support.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { publish, rooms } from "../realtime/publish.js";
 import { mediaUrl } from "../storage.js";
@@ -47,7 +48,7 @@ async function isBlocked(a: string, b: string) {
   return !!row;
 }
 
-function dmView(m: MessageRow, me: string, previous?: MessageRow) {
+export function dmView(m: MessageRow, me: string, previous?: MessageRow) {
   const gift = m.giftId ? giftById(m.giftId) : null;
   const day = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: "Africa/Lagos" });
   const label = (d: Date) => {
@@ -198,6 +199,7 @@ export function conversationRoutes() {
         c.startedBy = me;
       }
     }
+    if (gift && (await isSample(otherId))) throw new HttpError(403, "sample", SAMPLE_NO_COINS);
     // Starting a chat: Premium, else one of this month's free chats, else it has to be
     // unlocked with coins first (POST /:id/unlock). Gifts go through either way.
     if (!gift && (await needsUnlock(c, me))) {
@@ -239,6 +241,10 @@ export function conversationRoutes() {
     }
     if (result.stars !== null) announceWallet(otherId, { stars: result.stars });
     publish(rooms.user(otherId), "message", { conversationId: c.id, message: dmView(result.m, otherId) });
+    if (await isSupportUser(otherId)) {
+      await onSupportMessage(c.id, me, body.text || null);
+      return void res.status(201).json(dmView(result.m, me));
+    }
     const who = sender?.name ?? "Someone";
     if (gift) {
       await notify(

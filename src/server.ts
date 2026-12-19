@@ -5,6 +5,7 @@ import { db, pool } from "./db/client.js";
 import { runMigrations } from "./db/migrate.js";
 import { syncMediaToBucket } from "./lib/media-sync.js";
 import { startDemo } from "./lib/demo.js";
+import { supportUserId } from "./lib/support.js";
 import { MATCH_NAMES, onMatchMoved, startMatchClock } from "./lib/matches.js";
 import { startNudges, turnNudge } from "./lib/nudges.js";
 import { startEventReminders } from "./routes/events.js";
@@ -19,6 +20,8 @@ await redis.connect();
 await db.execute(sql`select 1`);
 // Deploys bring their migrations along; running them here keeps the schema in step.
 if (config.NODE_ENV === "production") await runMigrations();
+// The YapLive Support account that support chats are with.
+await supportUserId().catch((err) => logger.error({ err }, "couldn't set up the support account"));
 
 const server = createApp().listen(config.PORT, (err) => {
   if (err) {

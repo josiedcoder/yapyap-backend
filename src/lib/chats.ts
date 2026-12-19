@@ -1,4 +1,5 @@
 import { and, eq, gte, ne, sql } from "drizzle-orm";
+import { isSample } from "./views.js";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
 import { conversations, messages, users } from "../db/schema.js";
@@ -37,6 +38,8 @@ async function otherHasWritten(c: ConvRow, me: string) {
 /** Does `me` still have to unlock this chat before writing in it? */
 export async function needsUnlock(c: ConvRow, me: string) {
   if (c.unlockedAt || c.startedBy !== me) return false;
+  // Chats with sample people are free and don't use up a free chat.
+  if (await isSample(c.aId === me ? c.bId : c.aId)) return false;
   if (await otherHasWritten(c, me)) {
     await unlock(c.id, "reply");
     return false;

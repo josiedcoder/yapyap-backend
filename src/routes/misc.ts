@@ -1,4 +1,5 @@
 import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
+import { getContact } from "../lib/support.js";
 import { Router } from "express";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
@@ -76,7 +77,7 @@ export function searchRoutes() {
     const like = `%${q.replace(/^[@#]/, "").replace(/[%_]/g, "")}%`;
     const [hidden, userRows, liveRows, eventRows, houseRows] = await Promise.all([
       hiddenSet(req.userId),
-      db.select({ id: users.id }).from(users).where(or(ilike(users.name, like), ilike(users.handle, like), and(users.discoverable, or(ilike(users.job, like), ilike(users.city, like), ilike(users.town, like))))).limit(20),
+      db.select({ id: users.id }).from(users).where(and(eq(users.support, false), or(ilike(users.name, like), ilike(users.handle, like), and(users.discoverable, or(ilike(users.job, like), ilike(users.city, like), ilike(users.town, like)))))).limit(20),
       db
         .select()
         .from(lives)
@@ -111,6 +112,10 @@ export function appRoutes() {
       storeUrl: android ? config.ANDROID_STORE_URL : config.IOS_STORE_URL,
       message: config.UPDATE_MESSAGE || null,
     });
+  });
+  /** Contact email and social links for the bottom of the profile page (admins edit them). */
+  router.get("/contact", async (_req, res) => {
+    res.set("Cache-Control", "public, max-age=300").json(await getContact());
   });
   return router;
 }

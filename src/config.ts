@@ -88,11 +88,12 @@ const schema = z.object({
   /**
    * In-app purchases through RevenueCat. REVENUECAT_WEBHOOK_AUTH is the Authorization header
    * set on the RevenueCat webhook (POST /v1/purchases/revenuecat); purchases are on when it's
-   * set. REVENUECAT_SECRET_KEY (a secret API key) lets the app's "I just bought" check credit at
-   * once instead of waiting for the webhook.
+   * set. REVENUECAT_SECRET_KEY (a v2 secret API key of project REVENUECAT_PROJECT_ID) lets the
+   * app's "I just bought" check credit at once instead of waiting for the webhook.
    */
   REVENUECAT_WEBHOOK_AUTH: z.string().default(""),
   REVENUECAT_SECRET_KEY: z.string().default(""),
+  REVENUECAT_PROJECT_ID: z.string().default("proj1a0554ac"),
   /** The RevenueCat entitlement Premium is sold as. */
   REVENUECAT_PREMIUM_ENTITLEMENT: z.string().default("premium"),
   /** Store product ids: the Premium subscription, and coin packs as COIN_PRODUCT_PREFIX + coins. */
