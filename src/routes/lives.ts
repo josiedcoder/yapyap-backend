@@ -554,6 +554,7 @@ export function liveRoutes() {
     const live = await liveOr404(req.params.id);
     if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
     if (live.kind !== "group") throw new HttpError(400, "solo", "This is a solo live");
+    if (live.demo) throw new HttpError(400, "sample", "Sample lives have no stage");
     if (live.hostId === me) throw new HttpError(400, "host", "You're the host");
     const [seat] = await db.select().from(liveStage).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, me)));
     let status: "requested" | "on" = "requested";
