@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
   boolean,
+  date,
   index,
   integer,
   jsonb,
@@ -65,6 +66,17 @@ export const users = pgTable(
     baseFollowers: integer("base_followers").notNull().default(0),
     /** Spendable balance. */
     coins: integer("coins").notNull().default(0),
+    /**
+     * Bonus coins from daily rewards: spent on gifts before coins. The person who gets a gift
+     * paid with them gains charm and ranking, but no Gold to cash out.
+     */
+    bonusCoins: integer("bonus_coins").notNull().default(0),
+    /** From daily check-ins and tasks. The level counts it on top of coins spent. */
+    xp: integer("xp").notNull().default(0),
+    /** Their IANA time zone (Africa/Lagos), from the app: daily rewards reset at their midnight. */
+    timezone: text("timezone"),
+    /** A creator's Spotlight from finishing the creator tasks: their lives show first until then. */
+    spotlightUntil: timestamp("spotlight_until", { withTimezone: true }),
     /** Earned and not yet cashed out. */
     stars: integer("stars").notNull().default(0),
     /** Everything ever earned: the "charm" score. */
@@ -319,6 +331,8 @@ export const giftSends = pgTable(
     giftId: text("gift_id").notNull(),
     count: integer("count").notNull().default(1),
     coins: integer("coins").notNull(),
+    /** The part of `coins` paid with bonus coins (no Gold for it). */
+    bonusCoins: integer("bonus_coins").notNull().default(0),
     createdAt: createdAt(),
   },
   (t) => [index("gift_sends_live_idx").on(t.liveId), index("gift_sends_to_idx").on(t.toId, t.createdAt), index("gift_sends_from_idx").on(t.fromId, t.createdAt), index("gift_sends_time_idx").on(t.createdAt)],
@@ -330,9 +344,9 @@ export const ledger = pgTable(
   {
     id: id(),
     userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-    currency: text("currency", { enum: ["coins", "stars"] }).notNull(),
+    currency: text("currency", { enum: ["coins", "stars", "bonus"] }).notNull(),
     amount: integer("amount").notNull(),
-    /** topup, gift, live_gift, dm_gift, ticket, house, bonus */
+    /** topup, gift, live_gift, dm_gift, ticket, house, bonus, check_in, task */
     source: text("source").notNull(),
     label: text("label").notNull(),
     createdAt: createdAt(),
@@ -650,4 +664,30 @@ export const payouts = pgTable(
     // One cash-out waiting at a time, even if two requests race.
     uniqueIndex("payouts_one_pending_idx").on(t.userId).where(sql`${t.status} = 'pending'`),
   ],
+);
+
+/** One a day per person: the day is theirs (their time zone). `streak` counts days in a row. */
+export const checkIns = pgTable(
+  "check_ins",
+  {
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    streak: integer("streak").notNull(),
+    reward: integer("reward").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.day] })],
+);
+
+/** Progress on a daily task (watch, chat, live30…) on one of their days, and when it was claimed. */
+export const taskProgress = pgTable(
+  "task_progress",
+  {
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    task: text("task").notNull(),
+    progress: integer("progress").notNull().default(0),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.day, t.task] })],
 );

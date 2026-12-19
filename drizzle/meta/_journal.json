@@ -211,6 +211,13 @@
       "when": 1797637944287,
       "tag": "0029_hide_last_seen",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797675909665,
+      "tag": "0030_daily_rewards",
+      "breakpoints": true
     }
   ]
 }

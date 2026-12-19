@@ -17,7 +17,8 @@ import { parseId } from "../lib/params.js";
 import { claimUpload } from "../lib/uploads.js";
 import { followingSet, hiddenSet, peopleByIds, type Person } from "../lib/views.js";
 import { endPkFor, livesInPk, scorePkGift } from "./pk.js";
-import { announceWallet, earnStars, spendCoins } from "../lib/wallet.js";
+import { announceWallet, earnFromGift, spendForGift } from "../lib/wallet.js";
+import { bumpTask } from "../lib/tasks.js";
 import { logger } from "../logger.js";
 import { publish, rooms } from "../realtime/publish.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
@@ -293,7 +294,9 @@ export function liveRoutes() {
     const local = first.length && tab !== "Nearby" && tab !== "Following"
       ? [sql`case when (select u.country from users u where u.id = ${lives.hostId}) in (${sql.join(first.map((c) => sql`${c}`), sql`, `)}) then 0 else 1 end`]
       : [];
-    const rows = await db.select().from(lives).where(where).orderBy(...local, desc(lives.viewers), desc(lives.startedAt)).limit(60);
+    // Creators in their Spotlight (every creator task done) come first, after the country sort.
+    const spotlight = sql`case when (select u.spotlight_until from users u where u.id = ${lives.hostId}) > now() then 0 else 1 end`;
+    const rows = await db.select().from(lives).where(where).orderBy(...local, spotlight, desc(lives.viewers), desc(lives.startedAt)).limit(60);
     res.json({ lives: (await liveViews(rows, viewer)).filter((l) => !hidden.has(l.host.id)) });
   });
 
@@ -438,6 +441,8 @@ export function liveRoutes() {
     if (live.hostId !== currentUserId(req)) throw new HttpError(403, "not_host", "Only the host can do this");
     if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
     await db.update(lives).set({ hostSeenAt: sql`now()` }).where(eq(lives.id, live.id));
+    // Creator task: half an hour in one live (real lives only).
+    if (!live.demo && live.startedAt) bumpTask([live.hostId], "live30", (Date.now() - live.startedAt.getTime()) / 1000, "max");
     res.json({ ok: true, stars: live.stars, viewers: live.viewers });
   });
 
@@ -454,6 +459,7 @@ export function liveRoutes() {
     if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
     const { text } = z.object({ text: z.string().trim().min(1).max(300) }).parse(req.body);
     const [message] = await db.insert(liveMessages).values({ liveId: live.id, userId: me, kind: "chat", text }).returning();
+    bumpTask([me], "chat");
     const user = (await peopleByIds([me])).get(me) ?? null;
     const payload = { id: message!.id, kind: "chat", text, user };
     publish(rooms.live(live.id), "live:message", { liveId: live.id, ...payload });
@@ -486,9 +492,9 @@ export function liveRoutes() {
     const toName = await hostName(toId);
     const fromName = await hostName(me);
     const result = await db.transaction(async (tx) => {
-      const left = await spendCoins(tx, me, coins, "gift", `${gift.name}${body.count > 1 ? ` ×${body.count}` : ""} to ${toName}`);
-      const earned = await earnStars(tx, toId, coins, "live_gift", `${gift.name}${body.count > 1 ? ` ×${body.count}` : ""} from ${fromName}`);
-      await tx.insert(giftSends).values({ fromId: me, toId, liveId: live.id, giftId: gift.id, count: body.count, coins });
+      const paid = await spendForGift(tx, me, coins, "gift", `${gift.name}${body.count > 1 ? ` ×${body.count}` : ""} to ${toName}`);
+      const earned = await earnFromGift(tx, toId, paid, "live_gift", `${gift.name}${body.count > 1 ? ` ×${body.count}` : ""} from ${fromName}`);
+      await tx.insert(giftSends).values({ fromId: me, toId, liveId: live.id, giftId: gift.id, count: body.count, coins, bonusCoins: paid.fromBonus });
       const [updated] = await tx
         .update(lives)
         .set({ stars: sql`${lives.stars} + ${coins}` })
@@ -500,7 +506,7 @@ export function liveRoutes() {
         kind: "gift",
         text: `sent ${body.count > 1 ? `${body.count} ` : "a "}${gift.name}${body.count > 1 ? "s" : ""}${toId !== live.hostId ? ` to ${toName}` : ""}`,
       });
-      return { left, earned, liveStars: updated?.stars ?? 0 };
+      return { paid, earned, liveStars: updated?.stars ?? 0 };
     });
     const from = (await peopleByIds([me])).get(me) ?? null;
     publish(rooms.live(live.id), "live:gift", {
@@ -512,14 +518,15 @@ export function liveRoutes() {
       coins,
       liveStars: result.liveStars,
     });
-    announceWallet(me, { coins: result.left });
+    announceWallet(me, { coins: result.paid.coins, bonusCoins: result.paid.bonusCoins });
+    bumpTask([me], "gift");
     await scorePkGift(live.id, toId, coins).catch((err) => logger.error({ err }, "PK score failed"));
     if (result.earned) announceWallet(toId, { stars: result.earned.stars });
     if (coins >= 50) {
       // Bell only: they're in the live and see the gift land; a banner would cover it.
       await notify({ userId: toId, actorId: me, kind: "gift", text: `sent you ${body.count > 1 ? `${body.count} ${gift.name}s` : `a ${gift.name}`} in your live`, target: { user: me } }, false);
     }
-    res.status(201).json({ coins: result.left, liveStars: result.liveStars });
+    res.status(201).json({ coins: result.paid.coins, bonusCoins: result.paid.bonusCoins, liveStars: result.liveStars });
   });
 
   /**

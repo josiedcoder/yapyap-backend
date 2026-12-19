@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { bumpTask } from "../lib/tasks.js";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
@@ -32,6 +33,7 @@ export function gameRoutes() {
     if (n > 40) throw new HttpError(429, "too_many_games", "That's a lot of games. Take a break and come back soon.");
     // Kept for your own history, but only refereed online matches count in Rankings.
     await db.insert(gameResults).values({ userId: me, game: body.game, result: body.result, ranked: false });
+    bumpTask([me], "game");
     res.status(201).json({ ok: true });
   });
 

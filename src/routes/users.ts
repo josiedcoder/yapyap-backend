@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
+import { bumpTask } from "../lib/tasks.js";
 import { Router, type Request } from "express";
 import { z } from "zod";
 import { db } from "../db/client.js";
@@ -503,6 +504,7 @@ export function userRoutes() {
     if (await hiddenPair(me, user.id)) throw notFound("person");
     const added = await db.insert(follows).values({ followerId: me, followeeId: user.id }).onConflictDoNothing().returning();
     if (added.length) {
+      bumpTask([me], "follow");
       // Counts toward the "new followers" of a live they're in right now.
       await db
         .update(lives)

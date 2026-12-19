@@ -23,6 +23,7 @@ import { pkRoutes } from "./routes/pk.js";
 import { appRoutes, badgeRoutes, notificationRoutes, searchRoutes, ticketRoutes } from "./routes/misc.js";
 import { discoverRoutes, storyRoutes } from "./routes/stories.js";
 import { meRoutes, reportRoutes, userRoutes } from "./routes/users.js";
+import { rewardRoutes } from "./routes/rewards.js";
 import { catalogRoutes, purchaseRoutes, rankingRoutes, uploadRoutes, walletRoutes } from "./routes/wallet.js";
 import { gameRoutes } from "./routes/games.js";
 import { adminRoutes } from "./routes/admin.js";
@@ -129,6 +130,7 @@ export function createApp() {
   v1.use("/badges", badgeRoutes());
   v1.use("/search", searchRoutes());
   v1.use("/wallet", walletRoutes());
+  v1.use("/rewards", rewardRoutes());
   v1.use("/catalog", catalogRoutes());
   v1.use("/rankings", rankingRoutes());
   v1.use("/games", gameRoutes());

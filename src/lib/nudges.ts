@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, inArray, isNull, lt, ne, not, or, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { follows, gameMatches, lives, profileVisits, pushTokens, users } from "../db/schema.js";
+import { checkIns, follows, gameMatches, lives, profileVisits, pushTokens, users } from "../db/schema.js";
 import { logger } from "../logger.js";
 import { key, redis } from "../redis.js";
 import { unreadMessages } from "../routes/conversations.js";
@@ -215,6 +215,7 @@ export async function runNudges() {
   // One server at a time (a little under the 10-minute tick, so the next tick still runs).
   if (!(await once("run", 9 * 60))) return;
   await premiumEnding();
+  await streakReminders();
   const sixHoursAgo = new Date(Date.now() - 6 * 3600_000);
   const away = sql<Date>`coalesce(${users.onlineUntil}, ${users.createdAt})`;
   const candidates = await db
@@ -249,6 +250,39 @@ export async function runNudges() {
     if (sent >= 500) break;
   }
   if (sent) logger.info({ sent }, "sent daily nudges");
+}
+
+/**
+ * In their evening (7 to 10 pm their time), people who checked in yesterday but not yet today
+ * get one reminder that the streak ends at midnight. Streaks of 2 days or more only.
+ */
+async function streakReminders() {
+  const tz = sql`coalesce(${users.timezone}, 'UTC')`;
+  const localToday = sql`(now() at time zone ${tz})::date`;
+  const due = await db
+    .select({ id: users.id, streak: checkIns.streak, day: sql<string>`${localToday}::text` })
+    .from(users)
+    .innerJoin(checkIns, and(eq(checkIns.userId, users.id), eq(checkIns.day, sql`${localToday} - 1`)))
+    .where(
+      and(
+        eq(users.demo, false),
+        gt(checkIns.streak, 1),
+        sql`extract(hour from now() at time zone ${tz}) between 19 and 21`,
+        sql`not exists (select 1 from ${checkIns} t where t.user_id = ${users.id} and t.day = ${localToday})`,
+        sql`exists (select 1 from ${pushTokens} p where p.user_id = ${users.id})`,
+        not(sql`'highlights' = any(${users.pushMuted})`),
+      ),
+    )
+    .limit(1000);
+  for (const u of due) {
+    if (!(await once(`streak:${u.id}:${u.day}`, 2 * 86_400))) continue;
+    await pushOnly(u.id, {
+      title: `🔥 Keep your ${u.streak}-day streak`,
+      body: "Check in before midnight to keep it going and collect today's bonus coins.",
+      category: "highlights",
+      target: { page: "rewards" },
+    }).catch((err) => logger.warn({ err, user: u.id }, "couldn't send a streak reminder"));
+  }
 }
 
 /** A day before Premium runs out, once per Premium period. */

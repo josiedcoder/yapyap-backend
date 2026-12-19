@@ -14,7 +14,8 @@ import { hideSet, peopleByIds } from "../lib/views.js";
 import { hiddenPair } from "../lib/admin.js";
 import { chatAccess, isPremium, freeChatsUsed, needsUnlock, unlock } from "../lib/chats.js";
 import { config } from "../config.js";
-import { announceWallet, earnStars, spendCoins } from "../lib/wallet.js";
+import { announceWallet, earnFromGift, spendCoins, spendForGift } from "../lib/wallet.js";
+import { bumpTask } from "../lib/tasks.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { publish, rooms } from "../realtime/publish.js";
 import { mediaUrl } from "../storage.js";
@@ -215,12 +216,12 @@ export function conversationRoutes() {
     const image = await claimUpload(me, body.image, ["chat"]);
     const [sender] = await db.select({ name: users.name }).from(users).where(eq(users.id, me));
     const result = await db.transaction(async (tx) => {
-      let coins: number | null = null;
+      let paid: Awaited<ReturnType<typeof spendForGift>> | null = null;
       let stars: number | null = null;
       if (gift) {
         const [them] = await tx.select({ name: users.name }).from(users).where(eq(users.id, otherId));
-        coins = await spendCoins(tx, me, gift.coins, "gift", `${gift.name} to ${them?.name ?? "someone"} (message)`);
-        stars = (await earnStars(tx, otherId, gift.coins, "dm_gift", `${gift.name} from ${sender?.name ?? "someone"} (message)`))?.stars ?? null;
+        paid = await spendForGift(tx, me, gift.coins, "gift", `${gift.name} to ${them?.name ?? "someone"} (message)`);
+        stars = (await earnFromGift(tx, otherId, paid, "dm_gift", `${gift.name} from ${sender?.name ?? "someone"} (message)`))?.stars ?? null;
       }
       const [m] = await tx
         .insert(messages)
@@ -230,9 +231,12 @@ export function conversationRoutes() {
         .update(conversations)
         .set({ lastAt: sql`now()`, ...(c.aId === me ? { aReadAt: sql`now()` } : { bReadAt: sql`now()` }) })
         .where(eq(conversations.id, c.id));
-      return { m: m!, coins, stars };
+      return { m: m!, paid, stars };
     });
-    if (result.coins !== null) announceWallet(me, { coins: result.coins });
+    if (result.paid) {
+      announceWallet(me, { coins: result.paid.coins, bonusCoins: result.paid.bonusCoins });
+      bumpTask([me], "gift");
+    }
     if (result.stars !== null) announceWallet(otherId, { stars: result.stars });
     publish(rooms.user(otherId), "message", { conversationId: c.id, message: dmView(result.m, otherId) });
     const who = sender?.name ?? "Someone";
@@ -241,7 +245,7 @@ export function conversationRoutes() {
         { userId: otherId, actorId: me, kind: "gift", text: `sent you a ${gift.name} in messages`, target: { chat: c.id } },
         {
           title: `🎁 ${who} sent you a ${gift.name}`,
-          body: `+${gift.coins.toLocaleString("en")} Gold${body.text ? ` · “${body.text.slice(0, 80)}”` : ""}`,
+          body: `${result.paid?.fromCoins ? `+${result.paid.fromCoins.toLocaleString("en")} Gold` : "A gift"}${body.text ? ` · “${body.text.slice(0, 80)}”` : ""}`,
           category: "gifts",
           group: `chat-${c.id}`,
         },

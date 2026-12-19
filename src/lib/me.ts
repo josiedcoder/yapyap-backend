@@ -40,8 +40,10 @@ export async function meView(userId: string) {
     bio: u.bio,
     languages: u.languages,
     coins: u.coins,
+    bonusCoins: u.bonusCoins,
     stars: u.stars,
     coinsSpent: u.coinsSpent,
+    xp: u.xp,
     // Chats aren't gated by gifts any more; older app versions still read this.
     giftToMessage: null,
     premium: !!u.premiumUntil && u.premiumUntil > new Date(),

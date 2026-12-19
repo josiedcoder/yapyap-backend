@@ -92,6 +92,7 @@ export function walletRoutes() {
       bySource.find((s) => s.source === name)?.stars ?? 0;
     res.json({
       coins: user.coins,
+      bonusCoins: user.bonusCoins,
       stars: user.stars,
       starsTotal: user.starsTotal,
       starValue: GOLD_VALUE_NGN,

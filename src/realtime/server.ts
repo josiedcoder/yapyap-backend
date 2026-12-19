@@ -8,6 +8,7 @@ import { verifyAccessToken } from "../lib/tokens.js";
 import { logger } from "../logger.js";
 import { key, redis } from "../redis.js";
 import { peopleByIds } from "../lib/views.js";
+import { bumpTask } from "../lib/tasks.js";
 import { publish, rooms, SOCKET_CHANNEL_KEY } from "./publish.js";
 
 // Socket.IO, WebSocket transport only. Anyone may connect, so guests see live chat and
@@ -77,6 +78,8 @@ export async function attachRealtime(httpServer: HttpServer) {
       .update(lives)
       .set({ viewers: real, peakViewers: sql`greatest(${lives.peakViewers}, ${real})` })
       .where(eq(lives.id, liveId));
+    // Creator task: 20 real viewers at once.
+    bumpTask([live.hostId], "viewers20", real, "max");
     publish(rooms.live(liveId), "live:viewers", { liveId, viewers: real });
   }
 
@@ -169,12 +172,27 @@ export async function attachRealtime(httpServer: HttpServer) {
   }
   io.on("connection", onConnection);
 
-  // Keeps signed-in people marked online.
+  // Keeps signed-in people marked online, and counts the time they spend watching lives.
   const heartbeat = setInterval(
     guarded("heartbeat", async () => {
-      const ids = [...new Set([...io.of("/").sockets.values()].map((s) => s.data.userId).filter((id): id is string => !!id))];
+      const sockets = [...io.of("/").sockets.values()];
+      const ids = [...new Set(sockets.map((s) => s.data.userId).filter((id): id is string => !!id))];
       if (ids.length) {
         await db.update(users).set({ onlineUntil: sql`now() + interval '2 minutes'` }).where(inArray(users.id, ids));
+      }
+      const watching = [...new Set(sockets.filter((s) => s.data.userId && s.data.lives.size).map((s) => s.data.userId!))];
+      if (watching.length) {
+        // Not hosts in their own live: that's the creator task.
+        const hosting = await db
+          .select({ id: lives.hostId })
+          .from(lives)
+          .where(and(eq(lives.status, "live"), inArray(lives.hostId, watching)));
+        const hosts = new Set(hosting.map((h) => h.id));
+        bumpTask(
+          watching.filter((id) => !hosts.has(id)),
+          "watch",
+          HEARTBEAT_MS / 1000,
+        );
       }
     }),
     HEARTBEAT_MS,

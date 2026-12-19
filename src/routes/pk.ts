@@ -1,4 +1,5 @@
 import { and, desc, eq, gte, inArray, isNotNull, lt, ne, or, sql } from "drizzle-orm";
+import { bumpTask } from "../lib/tasks.js";
 import { Router } from "express";
 import type { Server } from "socket.io";
 import { z } from "zod";
@@ -155,6 +156,7 @@ async function start(id: string) {
     .where(eq(pkBattles.id, id))
     .returning();
   if (b) {
+    bumpTask([b.hostA, b.hostB], "pk");
     await db.update(lives).set({ pkWaitingSince: null }).where(inArray(lives.id, [b.liveA, b.liveB]));
     await announce(b);
   }

@@ -1,4 +1,5 @@
 import { and, asc, eq, gt, inArray, lt, ne, notInArray, sql } from "drizzle-orm";
+import { bumpTask } from "./tasks.js";
 import { db } from "../db/client.js";
 import { gameMatches, gamePlayers, gameResults, users } from "../db/schema.js";
 import { basketballBot, basketballReplayMs, createBasketball, rotateBasketball, shoot as shootBasketball, type BasketballState } from "../games/basketball.js";
@@ -411,6 +412,8 @@ async function save(tx: Tx, m: Match, state: State) {
     })
     .where(eq(gameMatches.id, m.id))
     .returning();
+  // Any finished game counts for the daily task, practice too.
+  if (done && m.seats) bumpTask(m.seats.filter((id) => !isCpu(id)), "game");
   // Games against the computer are practice: they don't count in Rankings.
   if (done && m.seats && !m.solo) {
     const results = m.seats.filter((id, i) => !gone.has(i) || id === winnerId).map((userId) => ({ userId, game: m.game, result: tie ? ("draw" as const) : userId === winnerId ? ("win" as const) : ("loss" as const) }));

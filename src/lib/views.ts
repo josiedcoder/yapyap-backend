@@ -26,7 +26,7 @@ export type Person = {
   nationality: string | null;
   followers: string;
   followerCount: number;
-  /** Wealth level (coins spent) and charm level (Stars earned), as on Bigo. */
+  /** Level (coins spent plus XP from daily rewards) and charm level (Stars earned), as on Bigo. */
   level: number;
   charm: number;
   starsTotal: number;
@@ -58,7 +58,7 @@ export function toPerson(row: UserRow, followers = 0): Person {
     nationality: row.nationality,
     followers: compact(followers),
     followerCount: followers,
-    level: level(row.coinsSpent),
+    level: level(row.coinsSpent + row.xp),
     charm: level(row.starsTotal),
     starsTotal: row.starsTotal,
     online: row.demo || (!!row.onlineUntil && row.onlineUntil > new Date()),
