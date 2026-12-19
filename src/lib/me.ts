@@ -31,6 +31,7 @@ export async function meView(userId: string) {
     interests: u.interests,
     discoverable: u.discoverable,
     hideFollows: u.hideFollows,
+    hideLastSeen: u.hideLastSeen,
     isAdmin: isAdminEmail(u.email),
     gender: u.gender,
     // Keys too, so the app can keep, drop or reorder photos it didn't just upload.

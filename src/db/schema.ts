@@ -49,6 +49,8 @@ export const users = pgTable(
     discoverable: boolean("discoverable").notNull().default(false),
     /** Others can't open their followers and following lists (the counts still show). */
     hideFollows: boolean("hide_follows").notNull().default(false),
+    /** Others don't see when they were last in the app. */
+    hideLastSeen: boolean("hide_last_seen").notNull().default(false),
     /** "woman" or "man", chosen while signing up. Discover shows people the other one. */
     gender: text("gender"),
     nationality: text("nationality"),

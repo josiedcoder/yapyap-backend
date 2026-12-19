@@ -63,7 +63,8 @@ export function toPerson(row: UserRow, followers = 0): Person {
     starsTotal: row.starsTotal,
     online: row.demo || (!!row.onlineUntil && row.onlineUntil > new Date()),
     // Online is "seen in the last two minutes", so they were last here two minutes before it ran out.
-    lastSeen: !row.demo && row.onlineUntil && row.onlineUntil <= new Date() ? new Date(row.onlineUntil.getTime() - 120_000).toISOString() : null,
+    // Hidden on request (settings).
+    lastSeen: !row.demo && !row.hideLastSeen && row.onlineUntil && row.onlineUntil <= new Date() ? new Date(row.onlineUntil.getTime() - 120_000).toISOString() : null,
   };
 }
 

@@ -135,6 +135,7 @@ export function meRoutes() {
         interests: z.array(z.string().max(40)).max(30).transform(cleanInterests).optional(),
         discoverable: z.boolean().optional(),
         hideFollows: z.boolean().optional(),
+        hideLastSeen: z.boolean().optional(),
         gender: z.enum(["woman", "man"]).optional(),
         nationality: z.string().trim().max(60).nullish(),
         job: z.string().trim().max(60).nullish(),
