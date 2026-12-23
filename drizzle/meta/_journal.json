@@ -225,6 +225,13 @@
       "when": 1797679232938,
       "tag": "0031_support_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798028136917,
+      "tag": "0032_live_screen",
+      "breakpoints": true
     }
   ]
 }

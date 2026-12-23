@@ -11,6 +11,7 @@ import { galleryOf, peopleByIds } from "../lib/views.js";
 import { currentUserId, requireAuth } from "../middleware/auth.js";
 import { findUser } from "./users.js";
 import { adminContactRoutes, adminSupportRoutes } from "./support.js";
+import { adminGiftFxRoutes } from "../lib/gift-fx.js";
 import { supportUserId } from "../lib/support.js";
 
 /** Admin tools. Anyone who isn't an admin gets a 404. */
@@ -19,6 +20,7 @@ export function adminRoutes() {
   router.use(requireAuth, requireAdmin);
   router.use("/support", adminSupportRoutes());
   router.use("/contact", adminContactRoutes());
+  router.use("/gift-fx", adminGiftFxRoutes());
 
   /** The accounts this person is hidden from. */
   router.get("/users/:id/hides", async (req, res) => {

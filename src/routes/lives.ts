@@ -34,6 +34,14 @@ import { memo } from "../lib/memo.js";
 
 type LiveRow = typeof lives.$inferSelect;
 const MAX_ON_STAGE = 8;
+export const SEAT_CHOICES = [4, 6, 9] as const;
+
+/** Seats on a live's stage, host included. */
+const seatsOf = (live: Pick<LiveRow, "seats">) => Math.min(MAX_ON_STAGE + 1, live.seats ?? MAX_ON_STAGE + 1);
+/** How many guests fit on a live's stage. */
+const guestRoom = (live: Pick<LiveRow, "seats">) => seatsOf(live) - 1;
+
+const goalSchema = z.object({ text: z.string().trim().min(1).max(40), target: z.number().int().min(10).max(10_000_000) });
 const ROOM = { metadata: "{}", maxParticipants: 0, emptyTimeoutSeconds: 600, participantEvents: "publishers" as const };
 
 export type LiveView = {
@@ -59,6 +67,11 @@ export type LiveView = {
   game: string | null;
   /** Everyone who comes in is asked on stage. */
   inviteToStage: boolean;
+  /** Group lives: seats on the stage, host included (4, 6 or 9). */
+  seats: number;
+  /** The host's goal, reached with Stars from gifts in this live. */
+  goal: { text: string; target: number } | null;
+  likes: number;
   startedAt: string;
   status: "live" | "ended";
 };
@@ -111,6 +124,9 @@ export async function liveViews(rows: LiveRow[], viewerId?: string): Promise<Liv
         pk: inPk.has(r.id),
         game: games.get(r.id) ?? null,
         inviteToStage: r.kind === "group" && r.inviteToStage,
+        seats: seatsOf(r),
+        goal: r.goalText && r.goalTarget ? { text: r.goalText, target: r.goalTarget } : null,
+        likes: r.likes,
         startedAt: r.startedAt.toISOString(),
         status: r.status,
       };
@@ -130,8 +146,9 @@ async function liveOr404(id: string) {
 export async function bringOnStage(liveId: string, hostId: string, userId: string) {
   const [seat] = await db.select().from(liveStage).where(and(eq(liveStage.liveId, liveId), eq(liveStage.userId, userId)));
   if (seat?.status !== "on") {
+    const [live] = await db.select({ seats: lives.seats }).from(lives).where(eq(lives.id, liveId));
     const onCount = await db.$count(liveStage, and(eq(liveStage.liveId, liveId), eq(liveStage.status, "on")));
-    if (onCount >= MAX_ON_STAGE) throw new HttpError(409, "stage_full", "Your stage is full. Take someone off it first.");
+    if (onCount >= guestRoom(live ?? { seats: null })) throw new HttpError(409, "stage_full", "Your stage is full. Take someone off it first.");
     await db
       .insert(liveStage)
       .values({ liveId, userId, status: "on" })
@@ -156,6 +173,31 @@ async function topGifters(liveId: string, limit = 10) {
     .limit(limit);
   const people = await peopleByIds(rows.map((r) => r.id));
   return rows.filter((r) => people.has(r.id)).map((r) => ({ person: people.get(r.id)!, coins: r.coins }));
+}
+
+/** Stars each person got from gifts in a live, by id. */
+async function pointsIn(liveId: string) {
+  const rows = await db
+    .select({ id: giftSends.toId, coins: sql<number>`sum(${giftSends.coins})::int` })
+    .from(giftSends)
+    .where(eq(giftSends.liveId, liveId))
+    .groupBy(giftSends.toId);
+  return Object.fromEntries(rows.map((r) => [r.id, r.coins]));
+}
+
+/** Lives on now, ranked by gifts in the last hour (top 99): live id → place. */
+function hourlyRanks() {
+  return memo("live-hourly-ranks", 30_000, async () => {
+    const rows = await db
+      .select({ id: giftSends.liveId, coins: sql<number>`sum(${giftSends.coins})::int` })
+      .from(giftSends)
+      .innerJoin(lives, eq(lives.id, giftSends.liveId))
+      .where(and(eq(lives.status, "live"), gte(giftSends.createdAt, sql`now() - interval '1 hour'`)))
+      .groupBy(giftSends.liveId)
+      .orderBy(desc(sql`sum(${giftSends.coins})`))
+      .limit(99);
+    return new Map(rows.map((r, i) => [r.id!, i + 1]));
+  });
 }
 
 async function stageOf(liveId: string) {
@@ -317,7 +359,7 @@ export function liveRoutes() {
     const live = await liveOr404(req.params.id);
     const viewer = req.userId;
     // Everything for the room at once: each lookup is a trip to the database.
-    const [[view], recent, stage, [mine], gifters, game, summary] = await Promise.all([
+    const [[view], recent, stage, [mine], gifters, game, summary, points, ranks] = await Promise.all([
       liveViews([live], viewer),
       db
         .select()
@@ -330,6 +372,8 @@ export function liveRoutes() {
       topGifters(live.id),
       gameIn(live.id),
       live.status === "ended" ? summaryOf(live) : Promise.resolve(null),
+      pointsIn(live.id),
+      hourlyRanks(),
     ]);
     if (!view) throw notFound("live");
     const authors = await peopleByIds(recent.map((m) => m.userId ?? ""));
@@ -342,6 +386,10 @@ export function liveRoutes() {
       myStage: mine?.status ?? null,
       game,
       summary,
+      /** Stars each person got from gifts in this live, by id: shown on their seat. */
+      points,
+      /** Where this live stands by gifts in the last hour, among lives on now (top 99). */
+      hourlyRank: ranks.get(live.id) ?? null,
     });
   });
 
@@ -356,6 +404,8 @@ export function liveRoutes() {
         house: z.string().nullish(),
         cover: z.string().nullish(),
         inviteToStage: z.boolean().default(false),
+        seats: z.union([z.literal(4), z.literal(6), z.literal(9)]).nullish(),
+        goal: goalSchema.nullish(),
       })
       .parse(req.body);
     const mine = await db.select({ id: lives.id }).from(lives).where(and(eq(lives.hostId, me), eq(lives.status, "live")));
@@ -372,7 +422,18 @@ export function liveRoutes() {
     const cover = await claimUpload(me, body.cover, ["live"]);
     const [live] = await db
       .insert(lives)
-      .values({ hostId: me, title: body.title || null, category: body.category, kind: body.kind, houseId, cover, inviteToStage: body.kind === "group" && body.inviteToStage })
+      .values({
+        hostId: me,
+        title: body.title || null,
+        category: body.category,
+        kind: body.kind,
+        houseId,
+        cover,
+        inviteToStage: body.kind === "group" && body.inviteToStage,
+        seats: body.kind === "group" ? (body.seats ?? null) : null,
+        goalText: body.goal?.text ?? null,
+        goalTarget: body.goal?.target ?? null,
+      })
       .returning();
     await callsService.openRoom(live!.id, ROOM);
     const media = await callsService.joinToken(live!.id, me, await hostName(me), { canPublish: true });
@@ -401,16 +462,38 @@ export function liveRoutes() {
     res.status(201).json({ live: view, media });
   });
 
-  /** The host changes a setting while live: for now, whether everyone who comes in is asked on stage. */
+  /**
+   * The host changes a setting while live: whether everyone who comes in is asked on stage,
+   * how many seats the stage has, or the goal (null takes it down).
+   */
   router.patch("/:id", requireAuth, async (req, res) => {
     const live = await liveOr404(req.params.id);
     if (live.hostId !== currentUserId(req)) throw new HttpError(403, "not_host", "Only the host can do this");
     if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
-    const body = z.object({ inviteToStage: z.boolean() }).parse(req.body);
-    if (body.inviteToStage && live.kind !== "group") throw new HttpError(400, "solo", "Only group lives have a stage");
-    await db.update(lives).set({ inviteToStage: body.inviteToStage }).where(eq(lives.id, live.id));
-    publish(rooms.live(live.id), "live:settings", { liveId: live.id, inviteToStage: body.inviteToStage });
-    res.json({ inviteToStage: body.inviteToStage });
+    const body = z
+      .object({ inviteToStage: z.boolean().optional(), seats: z.union([z.literal(4), z.literal(6), z.literal(9)]).optional(), goal: goalSchema.nullable().optional() })
+      .parse(req.body);
+    if ((body.inviteToStage || body.seats) && live.kind !== "group") throw new HttpError(400, "solo", "Only group lives have a stage");
+    if (body.seats) {
+      const onCount = await db.$count(liveStage, and(eq(liveStage.liveId, live.id), eq(liveStage.status, "on")));
+      if (onCount > body.seats - 1) throw new HttpError(409, "too_many_on_stage", `${onCount} people are on stage. Take some off first.`);
+    }
+    const [updated] = await db
+      .update(lives)
+      .set({
+        ...(body.inviteToStage !== undefined && { inviteToStage: body.inviteToStage }),
+        ...(body.seats !== undefined && { seats: body.seats }),
+        ...(body.goal !== undefined && { goalText: body.goal?.text ?? null, goalTarget: body.goal?.target ?? null }),
+      })
+      .where(eq(lives.id, live.id))
+      .returning();
+    const settings = {
+      inviteToStage: updated!.kind === "group" && updated!.inviteToStage,
+      seats: seatsOf(updated!),
+      goal: updated!.goalText && updated!.goalTarget ? { text: updated!.goalText, target: updated!.goalTarget } : null,
+    };
+    publish(rooms.live(live.id), "live:settings", { liveId: live.id, ...settings });
+    res.json(settings);
   });
 
   /** A token for the media room: host and guests on stage publish, everyone else watches. */
@@ -509,6 +592,10 @@ export function liveRoutes() {
       });
       return { paid, earned, liveStars: updated?.stars ?? 0 };
     });
+    const [toPoints] = await db
+      .select({ n: sql<number>`coalesce(sum(${giftSends.coins}),0)::int` })
+      .from(giftSends)
+      .where(and(eq(giftSends.liveId, live.id), eq(giftSends.toId, toId)));
     const from = (await peopleByIds([me])).get(me) ?? null;
     publish(rooms.live(live.id), "live:gift", {
       liveId: live.id,
@@ -518,6 +605,8 @@ export function liveRoutes() {
       count: body.count,
       coins,
       liveStars: result.liveStars,
+      /** Everything the person who got it has been gifted in this live: their seat's tally. */
+      toPoints: toPoints?.n ?? coins,
     });
     announceWallet(me, { coins: result.paid.coins, bonusCoins: result.paid.bonusCoins });
     bumpTask([me], "gift");
@@ -528,6 +617,29 @@ export function liveRoutes() {
       await notify({ userId: toId, actorId: me, kind: "gift", text: `sent you ${body.count > 1 ? `${body.count} ${gift.name}s` : `a ${gift.name}`} in your live`, target: { user: me } }, false);
     }
     res.status(201).json({ coins: result.paid.coins, bonusCoins: result.paid.bonusCoins, liveStars: result.liveStars });
+  });
+
+  /**
+   * Hearts: the app sends taps in small batches. Everyone in the live sees them float up, and
+   * the live keeps a total. A few batches a second at most per person.
+   */
+  router.post("/:id/likes", requireAuth, async (req, res) => {
+    const me = currentUserId(req);
+    const live = await liveOr404(req.params.id);
+    if (live.status !== "live") throw new HttpError(410, "ended", "This live has ended");
+    const { count } = z.object({ count: z.number().int().min(1).max(30) }).parse(req.body);
+    const gate = key("live-likes", live.id, me);
+    const n = await redis.incr(gate);
+    if (n === 1) await redis.expire(gate, 2);
+    if (n > 4) return void res.json({ likes: live.likes });
+    const [updated] = await db
+      .update(lives)
+      .set({ likes: sql`${lives.likes} + ${count}` })
+      .where(eq(lives.id, live.id))
+      .returning({ likes: lives.likes });
+    const likes = updated?.likes ?? live.likes;
+    publish(rooms.live(live.id), "live:likes", { liveId: live.id, from: me, count, likes });
+    res.json({ likes });
   });
 
   /**
@@ -568,10 +680,10 @@ export function liveRoutes() {
     let status: "requested" | "on" = "requested";
     const onCount = await db.$count(liveStage, and(eq(liveStage.liveId, live.id), eq(liveStage.status, "on")));
     if (seat?.status === "invited" || seat?.status === "on") {
-      if (seat.status !== "on" && onCount >= MAX_ON_STAGE) throw new HttpError(409, "stage_full", "The stage is full");
+      if (seat.status !== "on" && onCount >= guestRoom(live)) throw new HttpError(409, "stage_full", "The stage is full");
       status = "on";
       await db.update(liveStage).set({ status: "on" }).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, me)));
-    } else if (live.inviteToStage && onCount < MAX_ON_STAGE) {
+    } else if (live.inviteToStage && onCount < guestRoom(live)) {
       status = "on";
       await db
         .insert(liveStage)
@@ -595,7 +707,7 @@ export function liveRoutes() {
     let status: "invited" | "on" = "invited";
     if (seat?.status === "requested") {
       const onCount = await db.$count(liveStage, and(eq(liveStage.liveId, live.id), eq(liveStage.status, "on")));
-      if (onCount >= MAX_ON_STAGE) throw new HttpError(409, "stage_full", "The stage is full");
+      if (onCount >= guestRoom(live)) throw new HttpError(409, "stage_full", "The stage is full");
       status = "on";
       await db.update(liveStage).set({ status }).where(and(eq(liveStage.liveId, live.id), eq(liveStage.userId, userId)));
     } else if (!seat) {

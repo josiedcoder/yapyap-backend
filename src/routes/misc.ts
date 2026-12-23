@@ -1,5 +1,6 @@
 import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import { getContact } from "../lib/support.js";
+import { giftFxForApp } from "../lib/gift-fx.js";
 import { Router } from "express";
 import { config } from "../config.js";
 import { db } from "../db/client.js";
@@ -116,6 +117,10 @@ export function appRoutes() {
   /** Contact email and social links for the bottom of the profile page (admins edit them). */
   router.get("/contact", async (_req, res) => {
     res.set("Cache-Control", "public, max-age=300").json(await getContact());
+  });
+  /** Video clips for big gifts, by gift id (see lib/gift-fx). Gifts without one use the drawn animation. */
+  router.get("/gift-fx", async (_req, res) => {
+    res.set("Cache-Control", "public, max-age=300").json({ fx: await giftFxForApp() });
   });
   return router;
 }

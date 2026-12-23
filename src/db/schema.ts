@@ -291,6 +291,13 @@ export const lives = pgTable(
     pkWaitingSince: timestamp("pk_waiting_since", { withTimezone: true }),
     /** Group lives: everyone who comes in is asked up, and saying yes takes a free seat straight away. */
     inviteToStage: boolean("invite_to_stage").notNull().default(false),
+    /** Group lives: how many seats the stage has, host included (4, 6 or 9). Null means the most. */
+    seats: integer("seats"),
+    /** An optional goal the host shows at the top, reached with Stars from gifts in this live. */
+    goalText: text("goal_text"),
+    goalTarget: integer("goal_target"),
+    /** Hearts from double-taps and the like button. */
+    likes: integer("likes").notNull().default(0),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     endedAt: timestamp("ended_at", { withTimezone: true }),
   },
