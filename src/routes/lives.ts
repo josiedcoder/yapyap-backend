@@ -321,28 +321,44 @@ export function liveRoutes() {
     if (tab === "PK") {
       where = and(where, sql`${lives.id} in (select live_a from pk_battles where status in ('active', 'punishment') union select live_b from pk_battles where status in ('active', 'punishment'))`)!;
     }
+    // Explore: only lives whose host is in this one country.
+    const only = typeof req.query.country === "string" && /^[A-Za-z]{2}$/.test(req.query.country) ? req.query.country.toUpperCase() : null;
+    if (only) where = and(where, sql`${lives.hostId} in (select id from users where country = ${only})`)!;
     if (typeof req.query.house === "string") {
       where = and(where, sql`${lives.houseId} in (select id from houses where slug = ${req.query.house} or id::text = ${req.query.house})`)!;
     }
-    // Lives from the countries the viewer picked (their own by default) come first, then everyone else's.
+    // Your country (or the ones asked for), to put its lives first.
     const picked = typeof req.query.countries === "string" ? req.query.countries.toUpperCase().split(",").filter((c) => /^[A-Z]{2}$/.test(c)).slice(0, 12) : null;
     const [[me], hidden] = await Promise.all([
       !picked && viewer ? db.select({ country: users.country }).from(users).where(eq(users.id, viewer)) : Promise.resolve([]),
       hiddenSet(viewer),
     ]);
     const first = picked ?? (me?.country ? [me.country] : []);
-    // No countries to put first (guests, people without a country): skip that sort, since a
-    // bare "order by 0" is a column position to Postgres and fails.
-    const local = first.length && tab !== "Nearby" && tab !== "Following"
-      ? [sql`case when (select u.country from users u where u.id = ${lives.hostId}) in (${sql.join(first.map((c) => sql`${c}`), sql`, `)}) then 0 else 1 end`]
-      : [];
-    // Creators in their Spotlight (every creator task done) come first, after the country sort.
+    // Creators in their Spotlight (every creator task done) come first.
     const spotlight = sql`case when (select u.spotlight_until from users u where u.id = ${lives.hostId}) > now() then 0 else 1 end`;
-    const rows = await db.select().from(lives).where(where).orderBy(...local, spotlight, desc(lives.viewers), desc(lives.startedAt)).limit(60);
+    const order = [spotlight, desc(lives.viewers), desc(lives.startedAt)] as const;
+    let rows: (typeof lives.$inferSelect)[];
+    if (first.length && !only && tab !== "Nearby" && tab !== "Following") {
+      // Mostly lives from your own country, with popular lives from elsewhere mixed in: three
+      // of yours, then one from somewhere else. When either runs out, the other fills the rest.
+      const hostCountry = sql`(select u.country from users u where u.id = ${lives.hostId})`;
+      const mine = sql`${hostCountry} in (${sql.join(first.map((c) => sql`${c}`), sql`, `)})`;
+      const [local, elsewhere] = await Promise.all([
+        db.select().from(lives).where(and(where, mine)).orderBy(...order).limit(60),
+        db.select().from(lives).where(and(where, sql`not coalesce(${mine}, false)`)).orderBy(...order).limit(60),
+      ]);
+      rows = [];
+      for (let i = 0, j = 0; rows.length < 60 && (i < local.length || j < elsewhere.length); ) {
+        const takeLocal = i < local.length && (j >= elsewhere.length || rows.length % 4 !== 3);
+        rows.push(takeLocal ? local[i++]! : elsewhere[j++]!);
+      }
+    } else {
+      rows = await db.select().from(lives).where(where).orderBy(...order).limit(60);
+    }
     res.json({ lives: (await liveViews(rows, viewer)).filter((l) => !hidden.has(l.host.id)) });
   });
 
-  /** Where people are live right now: countries by how many lives, for the Home country picker. */
+  /** Where people are live right now: countries by how many lives, for Explore on Home. */
   router.get("/countries", async (_req, res) => {
     const rows = await memo("live-countries", 20_000, () => db
       .select({ code: users.country, lives: sql<number>`count(*)::int` })
@@ -351,7 +367,7 @@ export function liveRoutes() {
       .where(and(eq(lives.status, "live"), sql`${users.country} is not null`))
       .groupBy(users.country)
       .orderBy(desc(sql`count(*)`))
-      .limit(20));
+      .limit(100));
     res.json({ countries: rows });
   });
 
