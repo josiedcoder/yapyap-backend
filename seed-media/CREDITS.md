@@ -66,3 +66,56 @@ Pages: mixkit.co/free-stock-video/<clip-name>-<number>/
 ## Scenes
 
 `assets/images/scenes/` has its own CREDITS.md.
+
+## Worldwide cast (added 23 December 2026)
+
+YapLive is for a worldwide audience, so the sample people now include white, South
+Asian, East Asian, Latin American and Middle Eastern people as well. Every photo and
+clip below was checked by eye, and each Unsplash photo was confirmed free (its
+download link works without an account, so it is not Unsplash+).
+
+### Photos: Unsplash (free Unsplash License)
+
+| File | Photographer | Unsplash page |
+| --- | --- | --- |
+| priya | Mehedi Hasan | unsplash.com/photos/ws388aWhWwM |
+| ananya | Mehedi Hasan | unsplash.com/photos/qNgdIHwDBQM |
+| kavya | Subhra Jyoti Paul | unsplash.com/photos/GGnteLTGwus |
+| mei | Vitaly Gariev | unsplash.com/photos/ZoSb5J3jU28 |
+| yuna | Condor Wei | unsplash.com/photos/JCLH7JXSeZs |
+| lin | Rameez Remy | unsplash.com/photos/BjD63CxMH10 |
+| sofia | Helena Lopes | unsplash.com/photos/KSUNRt2PdfY |
+| isabela | Vitaly Gariev | unsplash.com/photos/zkukqMAgiUM |
+| valentina | Hector Godinez | unsplash.com/photos/9LRkKUcTmKI |
+| leila | Moein Razavi | unsplash.com/photos/JDjfnRengOo |
+| nour | Danie Franco | unsplash.com/photos/f49XhYbpiA0 |
+| emma | Jorik Kleen | unsplash.com/photos/lNNHyRbmm0o |
+| chloe | Michael Austin | unsplash.com/photos/XweJZuC3UuY |
+| sophie | Philipp Lansing | unsplash.com/photos/eCmt0NHWbhY |
+| arjun | ARTO SURAJ | unsplash.com/photos/a26KbF2Mz1I |
+| rohan | DICSON | unsplash.com/photos/vAXmZOtLfo0 |
+| minh | Hà Nguyễn | unsplash.com/photos/OFSQ6bHjFjs |
+| diego | Joseph Gonzalez | unsplash.com/photos/iFgRcqHznqg |
+| carlos | Andra C Taylor Jr | unsplash.com/photos/UqgeSOOAXW8 |
+| liam | sergey mikheev | unsplash.com/photos/H982yXJ7vOk |
+| luca | Vidak | unsplash.com/photos/um5RkTks9w0 |
+| omar | Hossein Rivandi | unsplash.com/photos/04TIEUuDzfc |
+| noah | Nathan Dumlao | unsplash.com/photos/26rK1-bH9Ls |
+| friends | Vitaly Gariev | unsplash.com/photos/IKKaHfoJi3g |
+| trio | Vitaly Gariev | unsplash.com/photos/owlAa2tStoo |
+| girls | Crystal Wen | unsplash.com/photos/rMF2PgwOKMo |
+| golden | Crosby Hinze | unsplash.com/photos/EU-Oc9VQHRg |
+| crew | Vitaly Gariev | unsplash.com/photos/FFbz6BIRCV0 |
+
+### Videos: Mixkit (Mixkit Stock Video Free License)
+
+The hana, jia, lucia, mateo, nina and zoe avatars are crops of these clips' frames.
+
+| File | Mixkit clip |
+| --- | --- |
+| hana-live | Asian woman waiting for someone and smiling at the camera (47971) |
+| lucia-live | Woman taking a selfie in the morning (41181) |
+| mateo-live | Face of a vlogger speaking to the camera (41290) |
+| jia-dance | Vertical video of a colorful performance of a young asian woman dancer (51287) |
+| zoe-dance | Happy woman dancing happily in a colorful spot (42306) |
+| nina-night | A woman taking selfies in the street at night (1294) |

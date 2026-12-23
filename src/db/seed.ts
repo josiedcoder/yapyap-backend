@@ -23,6 +23,7 @@ import {
   tickets,
   users,
 } from "./schema.js";
+import { seedWorld } from "./seed-world.js";
 
 /** The latest line in each house's chat, so the house list doesn't repeat itself. */
 const HOUSE_LAST: Record<string, string> = {
@@ -179,7 +180,7 @@ async function main() {
     await fillPlaces();
     await fillPhotos();
     await fillGenders();
-    console.log("Sample data is already there (use --reset to start over).");
+    if (!(await seedWorld())) console.log("Sample data is already there (use --reset to start over).");
     return;
   }
 
@@ -324,7 +325,7 @@ async function main() {
     { kind: "solo", host: "titi", title: "Cooking jollof live", viewers: "2.2K", category: "Food", stars: "4.0K" },
     { kind: "solo", host: "chidi", title: "Whot tournament", viewers: "299", category: "Games", stars: "920" },
   ];
-  const chatLines = ["this is too good", "do the slow one next", "watching from Kigali", "who else is here from Cape Coast", "the vibes tonight", "shout out to Abeokuta", "first time here, love it", "hahaha stop"];
+  const chatLines = ["this is too good", "do the slow one next", "watching from Kigali", "greetings from London", "the vibes tonight", "hola from Mexico City", "first time here, love it", "hahaha stop"];
   const gifters = ["sade", "chidi", "jabari", "abena", "kofi", "efua"];
   const giftChoices = [
     { id: "crown", coins: 199, name: "Crown" },
@@ -485,6 +486,7 @@ async function main() {
   await db.insert(profileVisits).values(visits.map(([k, via, ago]) => ({ userId: me, visitorId: P(k), via, at: minutesAgo(ago) }))).onConflictDoNothing();
 
   console.log(`Seeded ${keys.length} sample people, ${liveSeeds.length} lives, ${houseSeeds.length} houses, ${eventSeeds.length} events.`);
+  await seedWorld();
   if (!process.env.SEED_TESTER_PASSWORD) console.log(`Tester: tester@yapyap.test / ${testerPassword}`);
 }
 

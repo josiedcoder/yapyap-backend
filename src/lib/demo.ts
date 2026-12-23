@@ -19,9 +19,10 @@ import { isLeader } from "./leader.js";
 // sample people while someone is watching.
 
 const CHAT = [
-  "this is too good", "do the slow one next", "watching from Kigali", "who else is here from Cape Coast",
-  "the vibes tonight", "shout out to Abeokuta", "first time here, love it", "hahaha stop", "🔥🔥🔥",
-  "greetings from Nairobi", "you're so funny 😂", "play it again!", "Lagos in the building", "can I join the stage?",
+  "this is too good", "do the slow one next", "watching from Kigali", "watching from Mumbai 🇮🇳",
+  "the vibes tonight", "hola desde Bogotá!", "first time here, love it", "hahaha stop", "🔥🔥🔥",
+  "greetings from Seoul", "you're so funny 😂", "play it again!", "Lagos in the building", "can I join the stage?",
+  "London in the building", "olá from São Paulo", "greetings from Nairobi", "who else is here from Manila?",
 ];
 
 async function refresh() {
